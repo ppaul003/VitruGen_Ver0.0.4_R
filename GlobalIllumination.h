@@ -1,4 +1,5 @@
-#pragma once
+#ifndef GLOBAL_ILLUMINATION_H
+#define GLOBAL_ILLUMINATION_H
 
 #include <cmath>
 #include <glm/vec3.hpp>
@@ -26,3 +27,5 @@ struct GlobalIllumination {
 };
 
 } // namespace vitru
+
+#endif

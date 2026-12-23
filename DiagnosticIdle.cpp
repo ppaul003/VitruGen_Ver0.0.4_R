@@ -271,11 +271,17 @@ void DiagnosticIdle::render(
 		result.origin = vec3(-extent * 0.5f);
 		result.cellSize = vec3(extent / static_cast<float>(resolution));
 		// Keep the eight major intervals stable as the visual resolution changes.
-		result.majorEvery = std::max(1, static_cast<int>(std::round(
-			static_cast<float>(resolution * m_activePreset.majorEvery) / m_activePreset.dimension)));
+
+		result.majorEvery = std::max(
+			1,
+			static_cast<int>(round(static_cast<float>(resolution * m_activePreset.majorEvery) / m_activePreset.dimension))
+		);
+
 		return result;
 	};
+
 	EuclidRenderer::UniformGrid planeGrid = grid;
+
 	if (boxResizeActive()) {
 		using Phase = BoxResizePhase;
 		display.boundary = false;
@@ -286,8 +292,8 @@ void DiagnosticIdle::render(
 		const bool sweep = m_boxResizePhase == Phase::ExpandPlaneSweep || m_boxResizePhase == Phase::ShrinkPlaneSweep;
 		const bool outerReveal = m_boxResizePhase == Phase::RevealOuterGrid;
 		const bool reposition = m_boxResizePhase == Phase::RepositionOuterSlice;
-		const bool reducingBoundary = m_boxResizePhase == Phase::ShrinkBoundary &&
-			m_activePreset.dimension != m_nextPreset.dimension;
+		const bool reducingBoundary = m_boxResizePhase == Phase::ShrinkBoundary && m_activePreset.dimension != m_nextPreset.dimension;
+
 		if (sweep) {
 			display.axes = false;
 			renderer.drawUniformGridZRange(oldGrid, m_visualPlanePosition, fromHalf, display);
@@ -304,11 +310,13 @@ void DiagnosticIdle::render(
 		}
 		else renderer.drawUniformGrid(newGrid, display);
 		renderer.drawGridBoundary(visualGrid(m_visualBoundarySize, m_visualGridDim));
+
 		// Retain the old inner cube during expansion, and the destination
 		// inner cube during shrink, until both boundaries coincide.
 		if (m_visualBoundarySize > m_visualInnerSize)
 			renderer.drawGridBoundary(visualGrid(m_visualInnerSize, m_visualGridDim));
 		planeGrid = visualGrid(m_visualPlaneSize, m_visualGridDim);
+
 		if (sweep || reposition || outerReveal || reducingBoundary) {
 			if (!display.axes) renderer.drawGridAxes(newGrid);
 			renderer.drawGridPlane(planeGrid, EuclidRenderer::PLANE_XY, m_visualPlanePosition, false);
