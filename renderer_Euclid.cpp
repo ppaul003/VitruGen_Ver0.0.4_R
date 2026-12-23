@@ -1,4 +1,5 @@
 #include <GL/glew.h>
+#include <GL/freeglut.h>
 
 #include <stdio.h>
 #include <vector>
@@ -685,6 +686,58 @@ void EuclidRenderer::setPositions(float* pos, int numParticles) {
 void EuclidRenderer::setVertexBuffer(unsigned int vbo, int numParticles) {
     m_vbo = vbo;
     m_numParticles = numParticles;
+}
+
+// =============================================================================
+// WORKSPACE GRID CONFIGURATION
+// =============================================================================
+EuclidRenderer::UniformGrid EuclidRenderer::workspaceGrid() const {
+
+    const vitru::WorkspaceGrid spec{
+        m_simBox,
+        m_gridDimSize,
+        m_gridMajorEvery
+    };
+
+    UniformGrid grid;
+
+    grid.dimensions = ivec3(spec.dimension);
+    grid.origin = vec3(spec.origin());
+    grid.cellSize = vec3(spec.cellSize());
+    grid.majorEvery = spec.majorEvery;
+
+    return grid;
+}
+
+// =============================================================================
+// STANDARD GRID_3D WORKSPACE DISPLAY
+// =============================================================================
+void EuclidRenderer::displayWorkspaceGrid3D() {
+    if (m_gridDimSize <= 0 || m_simBox <= 0)
+        return;
+
+    const auto grid = workspaceGrid();
+    setGrid(
+        grid.dimensions,
+        grid.origin,
+        grid.cellSize
+    );
+
+    setGridMode3D();
+
+    setGridStyle(
+        grid.majorEvery,
+        false
+    );
+
+    setWorkspaceGridVisibility(
+        true, // Boundary
+        true, // Major grid
+        false, // Minor grid
+        true // Axes
+    );
+
+    displayGrid();
 }
 
 void EuclidRenderer::setGrid(
@@ -1603,9 +1656,7 @@ void EuclidRenderer::_initGL() {
         if (m_meshLightDirLocation >= 0) {
             glUniform3f(
                 m_meshLightDirLocation,
-                0.577f,
-                0.577f,
-                0.577f
+                m_globalLightDir.x, m_globalLightDir.y, m_globalLightDir.z
             );
         }
 
@@ -1718,6 +1769,7 @@ void EuclidRenderer::display(DisplayMode mode) {
         glEnable(GL_DEPTH_TEST);
 
         glUseProgram(m_program0);
+        glUniform3fv(glGetUniformLocation(m_program0, "uLightDir"), 1, &m_globalLightDir.x);
         glUniform1f(glGetUniformLocation(m_program0, "pointScale"),
             m_window_h / tanf(m_fov * 0.5f * (float)M_PI / 180.0f));
 
@@ -4968,6 +5020,8 @@ void EuclidRenderer::drawParticleSphere(
     if (!program) return;
 
     glUseProgram(program);
+    if (program == m_program0)
+        glUniform3fv(glGetUniformLocation(program, "uLightDir"), 1, &m_globalLightDir.x);
 
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_POINT_SPRITE_ARB);
@@ -5369,9 +5423,7 @@ void EuclidRenderer::drawParticleMeshOBJ(
         // the particle sphere shader.
         glUniform3f(
             m_meshLightDirLocation,
-            0.577f,
-            0.577f,
-            0.577f
+            m_globalLightDir.x, m_globalLightDir.y, m_globalLightDir.z
         );
     }
 
@@ -5786,7 +5838,7 @@ void EuclidRenderer::drawVolumeBoundaryCage(
 
 void EuclidRenderer::drawVolumeBoundaryContactPatches(
     int volumeDim,
-    const std::vector<unsigned char>& boundaryMask,
+    const vector<unsigned char>& boundaryMask,
     unsigned int boundaryFaceStride) {
 
     if (volumeDim <= 0 ||
@@ -6332,8 +6384,8 @@ bool EuclidRenderer::loadParticleMeshOBJ(const char* filename) {
     // material ranges. Keep the legacy parser below only as a compatibility
     // fallback for malformed historical workspace files.
     {
-        const std::filesystem::path objectPath(filename);
-        std::filesystem::path assetRoot = objectPath.parent_path();
+        const filesystem::path objectPath(filename);
+        filesystem::path assetRoot = objectPath.parent_path();
         if (assetRoot.filename() == "geometry") assetRoot = assetRoot.parent_path();
         vitru::StaticParticleAsset imported;
         vitru::ObjImportReport importReport;
@@ -6341,12 +6393,12 @@ bool EuclidRenderer::loadParticleMeshOBJ(const char* filename) {
             for (vitru::TextureResource& texture : imported.textures) {
                 if (texture.type != vitru::TextureType::Texture2D || texture.sourcePath.empty()) continue;
                 vitru::ImageRGBA8 image;
-                std::string imageError;
+                string imageError;
                 if (vitru::loadPngImage(texture.sourcePath, image, &imageError, true)) {
                     texture.width = image.width;
                     texture.height = image.height;
                     texture.channels = 4u;
-                    texture.pixels = std::move(image.pixels);
+                    texture.pixels = move(image.pixels);
                     texture.loaded = true;
                     texture.valid = true;
                 }
@@ -6545,7 +6597,7 @@ bool EuclidRenderer::loadParticleStaticAsset(
     outUVs.reserve(asset.mesh.indices.size());
     const bool hasUVs = asset.mesh.uvs.size() == asset.mesh.positions.size();
 
-    for (std::uint32_t index : asset.mesh.indices) {
+    for (uint32_t index : asset.mesh.indices) {
         if (index >= asset.mesh.positions.size()) {
             printf("[EuclidRenderer] Static particle load failed: invalid index.\n");
             return false;
@@ -6564,9 +6616,9 @@ bool EuclidRenderer::loadParticleStaticAsset(
     }
 
     clearParticleMeshOBJ();
-    m_particleMeshVerts = std::move(outVerts);
-    m_particleMeshNorms = std::move(outNorms);
-    m_particleMeshUVs = std::move(outUVs);
+    m_particleMeshVerts = move(outVerts);
+    m_particleMeshNorms = move(outNorms);
+    m_particleMeshUVs = move(outUVs);
     m_particleMeshMaterials = asset.materials;
     if (m_particleMeshMaterials.empty()) m_particleMeshMaterials.emplace_back();
 
@@ -6595,8 +6647,8 @@ bool EuclidRenderer::loadParticleStaticAsset(
         return false;
     }
 
-    auto uploadTexture = [](GLuint& handle, const std::uint8_t* pixels,
-        std::uint32_t width, std::uint32_t height, bool srgb) {
+    auto uploadTexture = [](GLuint& handle, const uint8_t* pixels,
+        uint32_t width, uint32_t height, bool srgb) {
             glGenTextures(1, &handle);
             if (!handle) return false;
             glBindTexture(GL_TEXTURE_2D, handle);
@@ -6612,13 +6664,15 @@ bool EuclidRenderer::loadParticleStaticAsset(
             return true;
     };
 
-    const std::uint8_t white[4]{ 255u, 255u, 255u, 255u };
+    const uint8_t white[4]{ 255u, 255u, 255u, 255u };
     uploadTexture(m_particleMeshWhiteTexture, white, 1u, 1u, true);
     for (const vitru::TextureResource& texture : asset.textures) {
         if (texture.type != vitru::TextureType::Texture2D || !texture.loaded ||
             texture.channels != 4u || texture.width == 0u || texture.height == 0u ||
             texture.pixels.size() != static_cast<size_t>(texture.width) * texture.height * 4u) continue;
+
         GLuint handle = 0;
+
         if (uploadTexture(handle, texture.pixels.data(), texture.width, texture.height,
             texture.colorSpace == vitru::TextureColorSpace::SRGB)) {
             m_particleMeshTextures.push_back({ texture.id, handle });
@@ -6660,4 +6714,41 @@ bool EuclidRenderer::checkShader(
     }
 
     return true;
+}
+
+// Eye-space orbit about +Y: constant elevation asin(1/sqrt(3)).
+// L(theta) = (sqrt(2/3)*cos(theta), 1/sqrt(3), sqrt(2/3)*sin(theta)).
+// Unit length at every angle; 45 degrees is exactly the legacy diagonal.
+void EuclidRenderer::setGlobalIlluminationAngle(int degrees) {
+    const float theta = ((degrees % 360 + 360) % 360) * 0.017453292519943295f;
+    m_globalLightDir = vec3(sqrtf(2.0f / 3.0f) * cosf(theta),
+        sqrtf(1.0f / 3.0f), sqrtf(2.0f / 3.0f) * sinf(theta));
+}
+
+void EuclidRenderer::drawGlobalLightProxy() {
+    GLfloat modelView[16];
+    GLint oldProgram;
+    glGetFloatv(GL_MODELVIEW_MATRIX, modelView);
+    glGetIntegerv(GL_CURRENT_PROGRAM, &oldProgram);
+    glPushAttrib(GL_ALL_ATTRIB_BITS);
+    glUseProgram(0);
+    glDisable(GL_LIGHTING);
+    glDisable(GL_TEXTURE_2D);
+    glDisable(GL_DEPTH_TEST); // Keep the direction marker legible behind the grid.
+    glPushMatrix();
+    glLoadIdentity();
+    // Anchor at the preview origin, but orient in the shaders' eye space.
+    glTranslatef(modelView[12], modelView[13], modelView[14]);
+    const vec3 position = m_globalLightDir * 3.5f;
+    glColor4f(1.0f, 0.85f, 0.25f, 1.0f);
+    glLineWidth(2.0f);
+    glBegin(GL_LINES);
+    glVertex3f(0, 0, 0);
+    glVertex3f(position.x, position.y, position.z);
+    glEnd();
+    glTranslatef(position.x, position.y, position.z);
+    glutSolidSphere(0.14, 16, 12); // Unlit, opaque emissive marker.
+    glPopMatrix();
+    glPopAttrib();
+    glUseProgram(static_cast<GLuint>(oldProgram));
 }

@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <algorithm>
+#include <array>
 
 using namespace std;
 using namespace glm;
@@ -36,6 +37,7 @@ void DiagnosticIdle::update(
 	// NORMAL LAYER 0
 	// -----------------------------------------------------
 	case VisualTransitionState::Idle:
+		if (illuminationEditing()) break;
 		
 		m_previewRotationDegrees +=
 			kPreviewRotationSpeed * dt;
@@ -193,29 +195,9 @@ void DiagnosticIdle::render(
 	if (!services.renderer) return;
 
 	EuclidRenderer& renderer = *services.renderer;
-	EuclidRenderer::UniformGrid grid;
-
-	constexpr int kIdleGridDim = 64;
-	constexpr int kIdleMajorEvery = 8;
-
-	const float boxSize = renderer.getSimBoxSize();
-	const float halfBox = boxSize * 0.5f;
-
-	grid.dimensions =
-		ivec3(
-			kIdleGridDim,
-			kIdleGridDim,
-			kIdleGridDim
-		);
-
-	grid.origin = vec3(-halfBox);
-
-	float cellSize = boxSize /
-		static_cast<float>(kIdleGridDim);
-
-	grid.cellSize = vec3(cellSize);
-	grid.majorEvery = kIdleMajorEvery;
-
+	const auto grid = renderer.workspaceGrid();
+	const float boxSize = static_cast<float>(renderer.getSimBoxSize());
+	
 	EuclidRenderer::GridDisplay display;
 	display.boundary = true;
 	display.majorGrid = true;
@@ -224,9 +206,7 @@ void DiagnosticIdle::render(
 
 	glPushMatrix();
 
-	const float visualRotation =
-		fmod(m_previewRotationDegrees, 360.0f);
-
+	const float visualRotation = fmod(m_previewRotationDegrees, 360.0f);
 	glRotatef(visualRotation, 0.0f, 1.0f, 0.0f);
 
 	const bool grid2DPlanarVisual =
@@ -244,18 +224,20 @@ void DiagnosticIdle::render(
 			grid,
 			planePosition,
 			grid.origin.z + boxSize,
-			display);
+			display
+		);
 
 		renderer.drawGridPlane(
 			grid,
 			EuclidRenderer::GridPlane::PLANE_XY,
 			planePosition,
-			false);
+			false
+		);
 
 		glPopMatrix();
 		return;
 	}
-
+	
 	// UniformGrid
 	renderer.drawUniformGrid(grid, display);
 
@@ -267,7 +249,6 @@ void DiagnosticIdle::render(
 
 	const float local = sliceCycle -
 		static_cast<float>(segment);
-
 	// ---------------------------------------------------------
 	// GOLD moves by logical grid slices, not arbitrary floating
 	// world distance.
@@ -275,14 +256,14 @@ void DiagnosticIdle::render(
 	// 64 cells:
 	//     offset range = -32 ... +32
 	// ---------------------------------------------------------
-	const int halfSlice = kIdleGridDim / 2;
+	const int halfSlice = grid.dimensions.x / 2;
 
 	const int sliceOffset =
 		static_cast<int>(round(-halfSlice +
 			local * static_cast<float>(halfSlice * 2)));
 
 	const int sliceIndex =
-		std::clamp(halfSlice + sliceOffset, 0, kIdleGridDim);
+		std::clamp(halfSlice + sliceOffset, 0, grid.dimensions.x);
 
 	EuclidRenderer::GridPlane plane =
 		EuclidRenderer::GridPlane::PLANE_XY;
@@ -360,20 +341,19 @@ bool DiagnosticIdle::handleInput(
 
 		// --- E
 		case WorkspaceInputAction::Activate:
+			if (selectedShellRow() != GlobalShellRow::Configure)
+				return true;
 			
-			if (m_activeShellRow != GlobalShellRow::Configure)
+			if (idleSelected()) {
+				// IDLE edits the global settings without entering a workspace.
+				if (m_requestedSimBoxSize == vitru::kWorkspaceGrid.boxSize)
+					m_shellCursor = 0;
 				return true;
+			}
 
-			// IDLE cannot enter a domain.
-			if (m_arbiter->getWorkspaceDomain() == TheArbiter::WorkspaceDomain::NONE)
-				return true;
-
-			// Placeholder restriction
-			if (m_requestedSimBoxSize != 4)
-				return true;
-
+			// Unavailable box sizes are IDLE previews only. The active grid
+			// stays at the supported size and never blocks domain entry.
 			m_arbiter->requestEnterDomain(m_arbiter->getWorkspaceDomain());
-
 			return true;
 
 		case WorkspaceInputAction::Back:
@@ -401,7 +381,6 @@ WorkspacePresentation
 DiagnosticIdle::buildPresentation() const {
 
 	WorkspacePresentation presentation;
-
 	presentation.panelVisible = true;
 
 	// ---------------------------------------------------------
@@ -414,115 +393,66 @@ DiagnosticIdle::buildPresentation() const {
 	if (m_arbiter && !m_arbiter->isGlobalShell()) {
 
 		presentation.workspaceName =
-			std::string("LAYER 1 -> ") +
+			string("LAYER 1 -> ") + 
 			selectedEnvironmentName() +
 			" WORKSPACE CONFIGURATION";
 
 		presentation.statusLine =
-			std::string(selectedEnvironmentName()) +
-			" cartridge is not migrated.";
+			string(selectedEnvironmentName()) + " cartridge is not migrated.";
 
-		presentation.statusTone =
-			WorkspaceStatusTone::Warning;
-
-		presentation.footerLine1 =
-			"Q: Back one layer";
-
-		presentation.footerLine2 =
-			"ESC: Exit";
-
+		presentation.statusTone = WorkspaceStatusTone::Warning;
+		presentation.footerLine1 = "Q: Back one layer";
+		presentation.footerLine2 = "ESC: Exit";
 		return presentation;
 	}
 
-	presentation.workspaceName =
-		"LAYER 0 -> GLOBAL SHELL CONFIG";
+	presentation.workspaceName = "LAYER 0 -> GLOBAL SHELL CONFIG";
+	auto& section = presentation.sections.emplace_back();
+	const auto selected = selectedShellRow();
 
-	WorkspacePanelSection shellSelection;
+	for (const auto row : globalShellRows()) {
 
-	// =========================================================
-	// [1] ENVIRONMENT
-	// =========================================================
-	WorkspacePanelRow environmentRow;
-	environmentRow.label = "[1]: DOMAIN SELECTION";
-	environmentRow.value = selectedEnvironmentName();
+		const auto number = section.rows.size() + 1;
+		auto& item = section.rows.emplace_back();
+		item.label = "[" + to_string(number) + "]: ";
+		item.selectable = true;
+		item.selected = row == selected;
 
-	environmentRow.selectable = true;
-	
-	environmentRow.selected =
-		m_activeShellRow == GlobalShellRow::Environment;
-
-	shellSelection.rows.push_back(environmentRow);
-	
-
-	// =========================================================
-	// [2] SIM BOX
-	// =========================================================
-	WorkspacePanelRow boxRow;
-	boxRow.label = "[2]: SIMULATION BOX SIZE";
-	boxRow.value = to_string(m_requestedSimBoxSize);
-	boxRow.selectable = true;
-
-	boxRow.selected =
-		m_activeShellRow == GlobalShellRow::SimulationBox;
-
-	shellSelection.rows.push_back(boxRow);
-
-	// =========================================================
-	// [3] GLOBAL ILLUMINATION
-	// =========================================================
-	WorkspacePanelRow lightRow;
-	lightRow.label = "[3]: GLOBAL ILLUMINATION";
-	lightRow.value = to_string(m_globalIlluminationDeg) + " DEG";
-	lightRow.selectable = true;
-
-	lightRow.selected =
-		m_activeShellRow == GlobalShellRow::GlobalIllumination;
-
-	shellSelection.rows.push_back(lightRow);
-
-	// =========================================================
-	// [4] CONFIGURE
-	// =========================================================
-	WorkspacePanelRow configureRow;
-	configureRow.label = "[4]: E TO CONFIG GLOBAL SHELL";
-	configureRow.selectable = true;
-
-	configureRow.selected =
-		m_activeShellRow == GlobalShellRow::Configure;
-
-	shellSelection.rows.push_back(configureRow);
-	presentation.sections.push_back(shellSelection);
-
-	if (m_requestedSimBoxSize != 4) {
-
-		presentation.statusLine =
-			"WARNING: SIMULATION BOX SIZE {" +
-			to_string(m_requestedSimBoxSize) +
-			"} IS UNAVAILABLE. SELECT { 4 } TO CONTINUE.";
-
-		presentation.statusTone =
-			WorkspaceStatusTone::Warning;
+		switch (row) {
+		case GlobalShellRow::Domain:
+			item.label += "DOMAIN SELECTION";
+			item.value = selectedEnvironmentName();
+			break;
+		case GlobalShellRow::SimulationBox:
+			item.label += "SIMULATION BOX SIZE";
+			item.value = to_string(m_requestedSimBoxSize);
+			break;
+		case GlobalShellRow::GlobalIllumination:
+			item.label += "GLOBAL ILLUMINATION";
+			item.value = to_string(m_globalIlluminationDeg) + " DEG";
+			break;
+		case GlobalShellRow::Configure:
+			item.label += "E TO CONFIG GLOBAL SHELL";
+			break;
+		}
 	}
-	else if (!m_arbiter || m_arbiter->getWorkspaceDomain() == TheArbiter::WorkspaceDomain::NONE) {
 
-		presentation.statusLine =
-			"IDLE selected: choose a workspace environment.";
-
+	if (idleSelected()) {
 		presentation.statusTone = WorkspaceStatusTone::Warning;
+		presentation.statusLine = "IDLE selected: configure global shell environment.";
+
+		if (m_requestedSimBoxSize != vitru::kWorkspaceGrid.boxSize) {
+			presentation.statusLine = "Box size " + to_string(m_requestedSimBoxSize) +
+				" unavailable. Active size is " + to_string(vitru::kWorkspaceGrid.boxSize) + ".";
+		}
 	}
 	else {
-
-		presentation.statusLine =
-			"READY: GLOBAL SHELL CONFIGURATION VALID.";
-
 		presentation.statusTone = WorkspaceStatusTone::Ready;
+		presentation.statusLine = "READY: GLOBAL SHELL CONFIGURATION VALID.";
 	}
 
-	presentation.footerLine1 =
-		"W/S: Select row    A/D: Change value    E: Configure";
-
-	presentation.footerLine2 =
-		"ESC: Exit";
+	presentation.footerLine1 = "W/S: Select row    A/D: Change value    E/ENTER: Configure";
+	presentation.footerLine2 = "ESC: Exit";
 
 	return presentation;
 }
@@ -531,17 +461,11 @@ void DiagnosticIdle::beginGrid3DEnterTransition() {
 
 	m_grid3DEnterComplete = false;
 	m_grid3DReturnComplete = false;
-
-	const float revolution =
-		floor(m_previewRotationDegrees / 360.0f);
+	const float revolution = floor(m_previewRotationDegrees / 360.0f);
 
 	// Strictly NEXT pass
-	m_targetRotationDegrees =
-		(revolution + 1.0f) * 360.0f;
-
-	m_visualTransition =
-		VisualTransitionState::Grid3D_OrientToFront;
-
+	m_targetRotationDegrees = (revolution + 1.0f) * 360.0f;
+	m_visualTransition = VisualTransitionState::Grid3D_OrientToFront;
 }
 
 void DiagnosticIdle::beginGrid3DReturnTransition() {
@@ -553,12 +477,8 @@ void DiagnosticIdle::beginGrid3DReturnTransition() {
 	// an XY center crossing during entry.
 	//
 	// Continue from center to end of that XY pass.
-	m_targetSliceTravel =
-		m_sliceTravel + 0.5f;
-
-	m_visualTransition =
-		VisualTransitionState::
-		Grid3D_ReleaseSlice;
+	m_targetSliceTravel = m_sliceTravel + 0.5f;
+	m_visualTransition =VisualTransitionState::Grid3D_ReleaseSlice;
 }
 
 void DiagnosticIdle::beginGrid2DEnterTransition() {
@@ -583,11 +503,10 @@ void DiagnosticIdle::beginGrid2DReturnTransition() {
 }
 
 const char* DiagnosticIdle::selectedEnvironmentName() const {
-
-	if (!m_arbiter)
-		return "IDLE";
+	if (!m_arbiter) return "IDLE";
 
 	switch (m_arbiter->getWorkspaceDomain()) {
+
 	case TheArbiter::WorkspaceDomain::NONE:
 		return "IDLE";
 
@@ -604,129 +523,115 @@ const char* DiagnosticIdle::selectedEnvironmentName() const {
 	return "IDLE";
 }
 
+bool DiagnosticIdle::idleSelected() const {
+	return !m_arbiter ||
+		m_arbiter->getWorkspaceDomain() == TheArbiter::WorkspaceDomain::NONE;
+}
+
+bool DiagnosticIdle::illuminationEditing() const {
+	return m_arbiter &&
+		m_arbiter->isGlobalShell() &&
+		m_visualTransition == VisualTransitionState::Idle &&
+		idleSelected() &&
+		selectedShellRow() == GlobalShellRow::GlobalIllumination;
+}
+
+bool DiagnosticIdle::allowsInputRepeat(const WorkspaceInputEvent& input) const {
+	return illuminationEditing() &&
+		(input.action == WorkspaceInputAction::Decrease ||
+			input.action == WorkspaceInputAction::Increase);
+}
+
+const vector<DiagnosticIdle::GlobalShellRow>& DiagnosticIdle::globalShellRows() const {
+	using Row = GlobalShellRow;
+	static const vector<Row> idle{
+		Row::Domain,
+		Row::SimulationBox,
+		Row::GlobalIllumination,
+		Row::Configure
+	};
+
+	static const vector<Row> standard{
+		Row::Domain,
+		Row::Configure
+	};
+
+	return idleSelected()
+		? idle
+		: standard;
+}
+
+DiagnosticIdle::GlobalShellRow DiagnosticIdle::selectedShellRow() const {
+	const auto& rows = globalShellRows();
+	return m_shellCursor < rows.size()
+		? rows[m_shellCursor]
+		: rows.front();
+}
+
 void DiagnosticIdle::cycleEnvironment(int direction) {
 
-	if (!m_arbiter || direction == 0)
-		return;
-
+	if (!m_arbiter || direction == 0) return;
 	using Domain = TheArbiter::WorkspaceDomain;
 
-	static constexpr Domain kEnvironmentOrder[] = {
+	static constexpr array domains{
 		Domain::NONE,
 		Domain::GRID_2D,
 		Domain::GRID_3D,
 		Domain::SIMCAD_4D
 	};
 
-	int currentIndex = 0;
-
-	for (int index = 0; index < 4; index++) {
-
-		if (kEnvironmentOrder[index] ==
-			m_arbiter->getWorkspaceDomain()) {
-
-			currentIndex = index;
-			break;
-		}
-	}
-
-	const int step = direction < 0 ? -1 : 1;
-	const int nextIndex =
-		(currentIndex + step + 4) % 4;
-
-	m_arbiter->setWorkspaceDomain(
-		kEnvironmentOrder[nextIndex]
+	const auto current = find(
+		domains.begin(),
+		domains.end(),
+		m_arbiter->getWorkspaceDomain()
 	);
+
+	const auto index = static_cast<size_t>(current - domains.begin());
+
+	const auto step =
+		direction < 0
+		? domains.size() - 1
+		: 1;
+
+	m_arbiter->setWorkspaceDomain(domains[(index + step) % domains.size()]);
+	m_shellCursor = 0;
 }
 
 void DiagnosticIdle::moveGlobalShellCursor(int direction) {
 	if (direction == 0) return;
+	const auto count = globalShellRows().size();
 
-	const int count =
-		static_cast<int>(GlobalShellRow::Count);
-
-	const int current =
-		static_cast<int>(m_activeShellRow);
-
-	const int step =
+	const auto step =
 		direction < 0
-		? -1
+		? count - 1
 		: 1;
 
-	m_activeShellRow =
-		static_cast<GlobalShellRow>((current + step + count) % count);
+	if (m_shellCursor >= count) m_shellCursor = 0;
+	m_shellCursor = (m_shellCursor + step) % count;
 }
 
 void DiagnosticIdle::adjustGlobalShellValue(int direction) {
-
 	if (direction == 0) return;
 
-	switch (m_activeShellRow) {
+	switch (selectedShellRow()) {
 
-	// =====================================================
-	// [1] ENVIRONMENT
-	// =====================================================
-	case GlobalShellRow::Environment:
+	case GlobalShellRow::Domain:
 		cycleEnvironment(direction);
 		break;
 
-
-	// =====================================================
-	// [2] SIMULATION BOX
-	// =====================================================
-	case GlobalShellRow::SimulationBox: {
-
-		static constexpr int kBoxSizes[] = {2, 4, 8, 16};
-
-		int index = 0;
-
-		for (int i = 0; i < 4; i++) {
-
-			if (kBoxSizes[i] == m_requestedSimBoxSize) {
-
-				index = i;
-				break;
-			}
-		}
-
-		const int step =
-			direction < 0
-			? -1
-			: 1;
-
-		index = (index + step + 4) % 4;
-		m_requestedSimBoxSize = kBoxSizes[index];
-
+	case GlobalShellRow::SimulationBox:
+		m_requestedSimBoxSize = vitru::cycleBoxSize(m_requestedSimBoxSize, direction);
 		break;
-	}
 
-	// =====================================================
-	// [3] GLOBAL ILLUMINATION
-	// =====================================================
 	case GlobalShellRow::GlobalIllumination:
-
-		m_globalIlluminationDeg += direction < 0
-			? -1
+		m_globalIlluminationDeg += direction < 0 
+			? -1 
 			: 1;
-
-		if (m_globalIlluminationDeg < 0)
-			m_globalIlluminationDeg = 360;
-
-		if (m_globalIlluminationDeg > 360)
-			m_globalIlluminationDeg = 0;
-
+		if (m_globalIlluminationDeg < 0) m_globalIlluminationDeg = 360;
+		if (m_globalIlluminationDeg > 360) m_globalIlluminationDeg = 0;
 		break;
 
-		// =====================================================
-		// [4] CONFIGURE
-		// =====================================================
 	case GlobalShellRow::Configure:
-
-		// A/D has no meaning here.
-		break;
-
-
-	default:
 		break;
 	}
 }

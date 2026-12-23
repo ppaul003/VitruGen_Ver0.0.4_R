@@ -23,6 +23,7 @@
 
 #include <vector_types.h>
 
+#include "WorkspaceGrid.h"
 #include "particleSystem.h"
 #include "StaticParticleAsset.h"
 #include "PngImage.h"
@@ -33,6 +34,8 @@
 
 class EuclidRenderer {
 public:
+	void setGlobalIlluminationAngle(int degrees);
+	void drawGlobalLightProxy();
 	enum DisplayMode {
 		PARTICLE_POINTS,
 		PARTICLE_SPHERES,
@@ -174,6 +177,10 @@ public:
 	// GENERIC DIAGNOSTIC GEOMETRY
 	// ----------------------------
 	void display(DisplayMode mode = PARTICLE_POINTS);
+
+	UniformGrid workspaceGrid() const;
+	void displayWorkspaceGrid3D();
+
 	void displayGrid();
 
 	void drawGridBoundary(const UniformGrid& grid);
@@ -539,9 +546,9 @@ private:
 	bool m_particleMeshLoaded = false;
 	bool m_particleHighlighted = false;
 
-	int m_simBox = 4;
-	int m_gridDimSize= 64;
-	int m_gridMajorEvery = 8;
+	int m_simBox = vitru::kWorkspaceGrid.boxSize;
+	int m_gridDimSize = vitru::kWorkspaceGrid.dimension;
+	int m_gridMajorEvery = vitru::kWorkspaceGrid.majorEvery;
 
 	float m_fov = 60.0f;
 	int m_window_w = 1920;
@@ -561,6 +568,7 @@ private:
 	float* m_rad;
 	float* m_pos;
 
+	glm::vec3 m_globalLightDir = glm::vec3(0.577350269f);
 	GLuint m_program0; // sphere shader
 	GLuint m_program1; // sphere light
 	GLuint m_meshProgram; // OBJ triangle mesh shader

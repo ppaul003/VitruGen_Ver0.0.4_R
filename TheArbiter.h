@@ -184,12 +184,17 @@ public:
 	// =========================================================
 	// GENERIC QUERY
 	// =========================================================
+	int globalIlluminationDegrees() const { return m_globalIlluminationDeg; }
+	void stepGlobalIllumination(int direction) {
+		m_globalIlluminationDeg = (m_globalIlluminationDeg + (direction < 0 ? -1 : 1) + 360) % 360;
+	}
 	bool isGlobalShell() const;
 	bool isDomainSelection() const;
 	bool isWorkspaceConfiguration() const;
 	bool isActiveWorkspace() const;
 
 private:
+	int m_globalIlluminationDeg = 45;
 	NavigationState m_navigation;
 	NavigationRequest m_navigationRequest;
 };

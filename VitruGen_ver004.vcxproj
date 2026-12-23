@@ -128,6 +128,7 @@
     <ClInclude Include="EuclidEngine.h" />
     <ClInclude Include="Graph2DWorkspace.h" />
     <ClInclude Include="Graph3DWorkspace.h" />
+    <ClInclude Include="Grid3DSelection.h" />
     <ClInclude Include="Interactions.h" />
     <ClInclude Include="IWorkspace.h" />
     <ClInclude Include="JsonValue.h" />
@@ -157,6 +158,7 @@
     <ClInclude Include="ViewPort.h" />
     <ClInclude Include="VspaManifest.h" />
     <ClInclude Include="WorkspaceContext.h" />
+    <ClInclude Include="WorkspaceGrid.h" />
     <ClInclude Include="WorkspaceInput.h" />
     <ClInclude Include="WorkspaceMenu.h" />
     <ClInclude Include="WorkspacePresentation.h" />

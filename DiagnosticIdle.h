@@ -2,6 +2,10 @@
 #define DIAGNOSTICS_IDLE_H
 
 #include "IWorkspace.h"
+#include "WorkspaceGrid.h"
+
+#include <cstddef>
+#include <vector>
 
 class TheArbiter;
 
@@ -59,17 +63,29 @@ public:
 	bool grid2DEnterVisualComplete() const { return m_grid2DEnterComplete; }
 	bool grid2DReturnVisualComplete() const { return m_grid2DReturnComplete; }
 
+	bool illuminationEditing() const;
+	bool allowsInputRepeat(const WorkspaceInputEvent& input) const override;
+
 	float previewRotationDegrees() const { return m_previewRotationDegrees; }
 
 private:
+	enum class GlobalShellRow {
+		Domain,
+		SimulationBox,
+		GlobalIllumination,
+		Configure
+	};
+
+	bool idleSelected() const;
 	const char* selectedEnvironmentName() const;
+	const std::vector<GlobalShellRow>& globalShellRows() const;
+	GlobalShellRow selectedShellRow() const;
 	void cycleEnvironment(int direction);
-	
 	void moveGlobalShellCursor(int direciton);
 	void adjustGlobalShellValue(int direciton);
 
-	bool globalShellConfigRead() const;
-	const char* simulationBoxSizeName() const;
+	//bool globalShellConfigRead() const;
+	//const char* simulationBoxSizeName() const;
 
 private:
 	static constexpr float kPreviewRotationSpeed = 25.0f;
@@ -84,17 +100,7 @@ private:
 	static constexpr float kTransitionRotationSpeed = 120.0f;
 	static constexpr float kTransitionSliceSpeed = 1.40f;
 
-	enum class GlobalShellRow {
-		Environment = 0,
-		SimulationBox,
-		GlobalIllumination,
-		Configure,
-
-		Count
-	};
-
-	GlobalShellRow m_activeShellRow =
-		GlobalShellRow::Environment;
+	std::size_t m_shellCursor = 0;
 
 	TheArbiter* m_arbiter = nullptr;
 
@@ -106,7 +112,7 @@ private:
 	bool m_grid2DEnterComplete = false;
 	bool m_grid2DReturnComplete = false;
 
-	int m_requestedSimBoxSize = 4;
+	int m_requestedSimBoxSize = vitru::kWorkspaceGrid.boxSize;
 	int m_globalIlluminationDeg = 45;
 
 	float m_previewRotationDegrees = 0.0f;

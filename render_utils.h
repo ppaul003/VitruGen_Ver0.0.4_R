@@ -32,8 +32,9 @@ static const char* vertexShader = STRINGIFY(
 );
 
 static const char* spherePixelShader = STRINGIFY(
+	uniform vec3 uLightDir;
 	void main() {
-		const vec3 lightDir = vec3(0.577, 0.577, 0.577);
+		vec3 lightDir = normalize(uLightDir);
 
 		vec3 N;
 		N.xy = gl_TexCoord[0].xy * vec2(2.0, -2.0) + vec2(-1.0, 1.0);

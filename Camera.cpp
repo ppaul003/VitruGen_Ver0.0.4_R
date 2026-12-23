@@ -573,6 +573,13 @@ float CameraProcessor::getOrbitSensitivityScale() const {
 		(1.0f - kSingleParticleOrbitMinScale) * smoothT;
 }
 
+void CameraProcessor::setIlluminationInspection(bool active) {
+	if (m_illuminationInspection == active) return;
+	m_illuminationInspection = active;
+	if (m_behaviorMode == CAM_MENU_PREVIEW && !m_poseTransitionActive)
+		m_camera_trans[2] = active ? -12.0f : -8.0f;
+}
+
 void CameraProcessor::updateBehavior() {
 	switch (m_behaviorMode) {
 	case CAM_MENU_PREVIEW:
@@ -582,7 +589,7 @@ void CameraProcessor::updateBehavior() {
 		// Camera owns only the observer pose.
 		m_camera_trans[0] = 1.65f;
 		m_camera_trans[1] = 0.0f;
-		m_camera_trans[2] = -8.0f;
+		m_camera_trans[2] = m_illuminationInspection ? -12.0f : -8.0f;
 
 		m_camera_rot[0] = 18.0f;
 		m_camera_rot[1] = 0.0f;

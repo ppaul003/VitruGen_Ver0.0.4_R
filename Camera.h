@@ -64,6 +64,7 @@ public:
 	bool isWorkplaneLocked() const;
 	float getOrbitSensitivityScale() const;
 
+	void setIlluminationInspection(bool active);
 	void updateBehavior();
 	void setTargetStandard3D();
 	void setTargetStandard2D();
@@ -155,6 +156,7 @@ private:
 	static constexpr float kSingleParticleOrbitMinScale = 0.22f;
 	static constexpr float kInertia = 0.1f;
 
+	bool m_illuminationInspection = false;
 	CameraBehaviorMode m_behaviorMode = CAM_MENU_PREVIEW;
 
 	bool m_poseTransitionActive = false;

@@ -1,6 +1,5 @@
 #include "kernel.h"
 #include "TheTesseract.h"
-
 #include <GL/freeglut.h>
 #include <algorithm>
 #include <cstdio>
