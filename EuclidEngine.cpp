@@ -290,9 +290,7 @@ void EuclidEngine::initRenderer() {
 
 	m_renderer->setFOV(60.0f);
 
-	m_renderer->setSimBoxSize(4);
-	m_renderer->setGridDimSize(64);
-	m_renderer->setGridMajorEvery(8);
+	m_renderer->setWorkspaceGrid(vitru::kWorkspaceGrid);
 
 	printf(
 		"[EuclidEngine] EuclidRenderer initialized.\n"
@@ -771,9 +769,17 @@ void EuclidEngine::onKeyboard(unsigned char key, int x, int y) {
 
 	const KeyboardInput::KeyEvent event =
 		m_keyboard.onKey(key, x, y);
+	// One physical E/Enter or Q press advances at most one editor stage.
+	if (m_arbiter.isGlobalShell() && (event.signal == KeyboardInput::KEY_E ||
+		event.signal == KeyboardInput::KEY_ENTER || event.signal == KeyboardInput::KEY_Q)) {
+		if (event.signal == m_heldShellCommand) return;
+		m_heldShellCommand = event.signal;
+	}
 	const bool adjustmentKey =
 		event.signal == KeyboardInput::KEY_A ||
-		event.signal == KeyboardInput::KEY_D;
+		event.signal == KeyboardInput::KEY_D ||
+		(m_tesseract.illuminationEditing() &&
+			(event.signal == KeyboardInput::KEY_W || event.signal == KeyboardInput::KEY_S));
 
 	// FreeGLUT may also deliver platform-generated key-down repeats. Once a
 	// controlled hold is active, suppress those duplicates so repeat speed is
@@ -861,6 +867,8 @@ void EuclidEngine::onKeyboardUp(unsigned char key, int x, int y) {
 	(void)y;
 	const KeyboardInput::KeyEvent event =
 		m_keyboard.onKey(key, 0, 0);
+	if (event.signal == m_heldShellCommand)
+		m_heldShellCommand = KeyboardInput::KEY_NONE;
 	if (event.signal == m_heldAdjustmentSignal)
 		clearHeldAdjustmentInput();
 }

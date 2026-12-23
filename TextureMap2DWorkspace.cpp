@@ -2033,12 +2033,8 @@ void TextureMap2DWorkspace::render(
     EuclidRenderer& renderer = *services.renderer;
 
     if (m_arbiter->isDomainSelection()) {
-        EuclidRenderer::UniformGrid grid;
+        const auto grid = renderer.workspaceGrid();
         const float box = static_cast<float>(renderer.getSimBoxSize());
-        grid.dimensions = glm::ivec3(64);
-        grid.origin = glm::vec3(-box * 0.5f);
-        grid.cellSize = glm::vec3(box / 64.0f);
-        grid.majorEvery = 8;
         EuclidRenderer::GridDisplay display;
         display.boundary = true;
         display.majorGrid = false;

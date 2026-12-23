@@ -375,7 +375,7 @@ WorkspaceMenuPresentation Tesseract::menu() const {
 }
 
 bool Tesseract::handleMenuCommand(int command) {
-	if (!m_activeWorkspace) return false;
+	if (m_diagnosticIdle.boxResizeActive() || !m_activeWorkspace) return false;
 	const bool handled = m_activeWorkspace->handleMenuCommand(command, m_services);
 	synchronizeActiveCartridge();
 	return handled;
@@ -455,7 +455,7 @@ void Tesseract::processNavigationRequest() {
 
 	// Do not accept another structural navigation request
 	// while one transition is already being performed.
-	if (domainTransitionActive()) return;
+	if (domainTransitionActive() || m_diagnosticIdle.boxResizeActive()) return;
 	if (!m_services.arbiter->hasNavigationRequest())
 		return;
 

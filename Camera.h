@@ -100,6 +100,8 @@ public:
 		float minStep
 	) const;
 
+	// Absolute framing relative to the default model box. Pocket cameras stay independent.
+	void beginWorkspaceResize(float scale, float duration);
 	void beginTransitionToCentered2D(float duration = 0.45f);
 	void beginTransitionToStandard2D(float duration = 0.35f);
 	void beginTransitionToPreMenu2D(float duration = 0.45f);
@@ -156,6 +158,7 @@ private:
 	static constexpr float kSingleParticleOrbitMinScale = 0.22f;
 	static constexpr float kInertia = 0.1f;
 
+	float m_workspaceScale = 1.0f;
 	bool m_illuminationInspection = false;
 	CameraBehaviorMode m_behaviorMode = CAM_MENU_PREVIEW;
 

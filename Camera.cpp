@@ -172,7 +172,7 @@ void CameraProcessor::beginTransitionToStandard3D(float duration) {
 	// ---------------------------------------------------------
 	m_poseTargetTrans[0] = 0.0f;
 	m_poseTargetTrans[1] = 0.0f;
-	m_poseTargetTrans[2] = -5.0f;
+	m_poseTargetTrans[2] = -5.0f * m_workspaceScale;
 
 	m_poseTargetRot[0] = 0.0f;
 	m_poseTargetRot[1] = 0.0f;
@@ -205,10 +205,19 @@ void CameraProcessor::beginTransitionToStandard3D(float duration) {
 	m_poseTransitionActive = true;
 }
 
+void CameraProcessor::beginWorkspaceResize(float scale, float duration) {
+	if (!std::isfinite(scale) || scale <= 0.0f) return;
+	const float ratio = scale / m_workspaceScale;
+	m_workspaceScale = scale;
+	beginTransitionToPose(
+		m_camera_trans_lag[0] * ratio, m_camera_trans_lag[1] * ratio, m_camera_trans_lag[2] * ratio,
+		m_camera_rot_lag[0], m_camera_rot_lag[1], m_camera_rot_lag[2], duration);
+}
+
 void CameraProcessor::beginTransitionToCentered2D(float duration) {
 
 	beginTransitionToPose(
-		0.0f, 0.0f, kStandard2DZ,
+		0.0f, 0.0f, kStandard2DZ * m_workspaceScale,
 		0.0f, 0.0f, 0.0f,
 		duration
 	);
@@ -217,7 +226,7 @@ void CameraProcessor::beginTransitionToCentered2D(float duration) {
 void CameraProcessor::beginTransitionToStandard2D(float duration) {
 
 	beginTransitionToPose(
-		kStandard2DX, kStandard2DY, kStandard2DZ,
+		kStandard2DX * m_workspaceScale, kStandard2DY, kStandard2DZ * m_workspaceScale,
 		0.0f, 0.0f, 0.0f,
 		duration
 	);
@@ -226,7 +235,7 @@ void CameraProcessor::beginTransitionToStandard2D(float duration) {
 void CameraProcessor::beginTransitionToPreMenu2D(float duration) {
 
 	beginTransitionToPose(
-		0.0f, 0.0f, kPreMenu2DZ,
+		0.0f, 0.0f, kPreMenu2DZ * m_workspaceScale,
 		0.0f, 0.0f, 0.0f,
 		duration
 	);
@@ -268,9 +277,9 @@ void CameraProcessor::beginTransitionToMenu(float duration) {
 	// The diagnostic Tesseract itself now owns its rotating
 	// Y orientation. Camera only returns to its viewing pose.
 	// ---------------------------------------------------------
-	m_poseTargetTrans[0] = 1.65f;
+	m_poseTargetTrans[0] = 1.65f * m_workspaceScale;
 	m_poseTargetTrans[1] = 0.0f;
-	m_poseTargetTrans[2] = -8.0f;
+	m_poseTargetTrans[2] = -8.0f * m_workspaceScale;
 
 	m_poseTargetRot[0] = 18.0f;
 	m_poseTargetRot[1] = 0.0f;
@@ -410,9 +419,9 @@ void CameraProcessor::ixformPoint(float* v, float* r, GLfloat* m) {
 
 void CameraProcessor::focus3DFromMenu(float previewRotationDegrees) {
 	// Start the lagged camera from the approximate menu-preview pose.
-	m_camera_trans_lag[0] = 1.65f;
+	m_camera_trans_lag[0] = 1.65f * m_workspaceScale;
 	m_camera_trans_lag[1] = 0.0;
-	m_camera_trans_lag[2] = -8.0f;
+	m_camera_trans_lag[2] = -8.0f * m_workspaceScale;
 
 	m_camera_rot_lag[0] = 18.0f;
 	m_camera_rot_lag[1] = previewRotationDegrees;
@@ -421,7 +430,7 @@ void CameraProcessor::focus3DFromMenu(float previewRotationDegrees) {
 	// Target final 3D view: centered, front-facing, stable.
 	m_camera_trans[0] = 0.0f;
 	m_camera_trans[1] = 0.0;
-	m_camera_trans[2] = -5.0f;
+	m_camera_trans[2] = -5.0f * m_workspaceScale;
 
 	m_camera_rot[0] = 0.0f;
 	m_camera_rot[1] = 0.0f;
@@ -433,7 +442,7 @@ void CameraProcessor::focusStandard3DView() {
 	// Do not touch lag values here; updateLag() will smooth the movement.
 	m_camera_trans[0] = 0.0f;
 	m_camera_trans[1] = 0.0f;
-	m_camera_trans[2] = -5.0f;
+	m_camera_trans[2] = -5.0f * m_workspaceScale;
 
 	m_camera_rot[0] = 0.0f;
 	m_camera_rot[1] = 0.0f;
@@ -442,9 +451,9 @@ void CameraProcessor::focusStandard3DView() {
 
 void CameraProcessor::focusStandard2DView() {
 
-	m_camera_trans[0] = kStandard2DX;
+	m_camera_trans[0] = kStandard2DX * m_workspaceScale;
 	m_camera_trans[1] = kStandard2DY;
-	m_camera_trans[2] = kStandard2DZ;
+	m_camera_trans[2] = kStandard2DZ * m_workspaceScale;
 
 	m_camera_rot[0] = 0.0f;
 	m_camera_rot[1] = 0.0f;
@@ -577,7 +586,7 @@ void CameraProcessor::setIlluminationInspection(bool active) {
 	if (m_illuminationInspection == active) return;
 	m_illuminationInspection = active;
 	if (m_behaviorMode == CAM_MENU_PREVIEW && !m_poseTransitionActive)
-		m_camera_trans[2] = active ? -12.0f : -8.0f;
+		updateBehavior();
 }
 
 void CameraProcessor::updateBehavior() {
@@ -587,9 +596,11 @@ void CameraProcessor::updateBehavior() {
 		//
 		// DiagnosticIdle owns the rotating Tesseract visual.
 		// Camera owns only the observer pose.
-		m_camera_trans[0] = 1.65f;
+		// Leave space for the ring beside the panel and keep its rear arc
+		// inside the far plane even with a 32-unit box.
+		m_camera_trans[0] = (m_illuminationInspection ? 2.65f : 1.65f) * m_workspaceScale;
 		m_camera_trans[1] = 0.0f;
-		m_camera_trans[2] = m_illuminationInspection ? -12.0f : -8.0f;
+		m_camera_trans[2] = (m_illuminationInspection ? -8.6f : -8.0f) * m_workspaceScale;
 
 		m_camera_rot[0] = 18.0f;
 		m_camera_rot[1] = 0.0f;

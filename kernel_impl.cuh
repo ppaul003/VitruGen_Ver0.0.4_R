@@ -2756,7 +2756,12 @@ void mcGenerateTrianglesKernel(
 	const uint numVerts = FETCH(numVertsTable, cubeIndex);
 
 	for (uint vIndex = 0; vIndex < numVerts; ++vIndex) {
-		const uint edge = FETCH(triTable, cubeIndex * 16 + vIndex);
+		// This table winds toward the low-valued corners. Our negative-inside
+		// SDF needs outward winding, matching mcSampleField4's positive gradient.
+		// Reverse each triangle (0,2,1) before welding and normal reconstruction.
+		const uint corner = vIndex % 3u;
+		const uint slot = corner == 0u ? vIndex : (corner == 1u ? vIndex + 1u : vIndex - 1u);
+		const uint edge = FETCH(triTable, cubeIndex * 16 + slot);
 		const uint outIndex = numVertsScanned[voxel] + vIndex;
 
 		if (outIndex < maxVerts) {

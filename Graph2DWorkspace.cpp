@@ -66,17 +66,8 @@ void Graph2DWorkspace::render(
     if (!services.renderer) return;
 
     EuclidRenderer& renderer = *services.renderer;
-    EuclidRenderer::UniformGrid grid;
-
-    const float boxSize =
-        static_cast<float>(renderer.getSimBoxSize());
-
-    const float halfBox = boxSize * 0.5f;
-
-    grid.dimensions = ivec3(64);
-    grid.origin = vec3(-halfBox);
-    grid.cellSize = vec3(boxSize / 64.0f);
-    grid.majorEvery = 8;
+    const auto grid = renderer.workspaceGrid();
+    const float boxSize = static_cast<float>(renderer.getSimBoxSize());
 
     // =====================================================
     // Stable GRID_2D domain visual

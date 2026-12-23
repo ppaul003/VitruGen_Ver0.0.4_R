@@ -103,8 +103,11 @@ public:
 	void processNavigationRequest();
 	void updateDomainTransition(const WorkspaceFrameContext& frame);
 	bool domainTransitionActive() const { return m_domainTransitionPhase != DomainTransitionPhase::NONE; }
+	DiagnosticIdle::BoxResizePhase boxResizePhase() const { return m_diagnosticIdle.boxResizePhase(); }
+	bool illuminationEditing() const { return m_diagnosticIdle.illuminationEditing(); }
 	bool workspaceInputLocked() const {
-		return domainTransitionActive() || m_texMap2DWorkspace.automaticTransitionActive();
+		return domainTransitionActive() || m_diagnosticIdle.boxResizeActive() ||
+			m_texMap2DWorkspace.automaticTransitionActive();
 	}
 
 private:

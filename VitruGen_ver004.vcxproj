@@ -126,6 +126,7 @@
     <ClInclude Include="Camera.h" />
     <ClInclude Include="DiagnosticIdle.h" />
     <ClInclude Include="EuclidEngine.h" />
+    <ClInclude Include="GlobalIllumination.h" />
     <ClInclude Include="Graph2DWorkspace.h" />
     <ClInclude Include="Graph3DWorkspace.h" />
     <ClInclude Include="Grid3DSelection.h" />

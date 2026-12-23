@@ -390,6 +390,8 @@ void ViewPort::drawPresentationHeader(const WorkspacePresentation& presentation)
 		);
 	}
 
+	// Header divider
+	drawSectionDivider(y + 20.0f);
 }
 
 // =============================================================================
@@ -800,8 +802,10 @@ void ViewPort::drawPresentationFooter(const WorkspacePresentation& presentation)
 	const float x = panelX(95.0f);
 
 	const float y =
-		static_cast<float>(m_windowHeight) -
-		135.0f;
+		static_cast<float>(m_windowHeight) - 135.0f;
+
+	// Footer divider
+	drawSectionDivider(y - 26.0f);
 
 	glColor4f(0.75f, 0.75f, 0.75f, m_panelSlide);
 	

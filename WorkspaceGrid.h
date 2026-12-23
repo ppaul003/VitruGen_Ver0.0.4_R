@@ -10,6 +10,8 @@ namespace vitru {
 		int dimension;
 		int majorEvery;
 
+		constexpr bool available() const { return dimension > 0; }
+
 		constexpr float origin() const {
 			return -0.5f * boxSize;
 		}
@@ -25,25 +27,20 @@ namespace vitru {
 		4, 64, 8
 	};
 
-	inline constexpr std::array<int, 4> kBoxSizes{
-		2, kWorkspaceGrid.boxSize, 8, 16
-	};
+	// OpenGL space only. The disabled size is selectable but never committed.
+	inline constexpr std::array<WorkspaceGrid, 5> kBoxPresets{{
+		{2, 0, 0}, kWorkspaceGrid, {8, 64, 8}, {16, 128, 16}, {32, 128, 16}
+	}};
 
-	inline constexpr int cycleBoxSize(int current, int direction) {
+	inline constexpr WorkspaceGrid cycleBoxPreset(WorkspaceGrid current, int direction) {
 		if (direction == 0) return current;
-
-		const int step = direction < 0
-			? -1
-			: 1;
-
-		const int count = static_cast<int>(kBoxSizes.size());
-
-		for (int i = 0; i < count; i++) {
-			if (kBoxSizes[i] == current)
-				return kBoxSizes[(i + step + count) % count];
+		const int step = direction < 0 ? -1 : 1;
+		const int count = static_cast<int>(kBoxPresets.size());
+		for (int i = 0; i < count; ++i) {
+			if (kBoxPresets[i].boxSize == current.boxSize)
+				return kBoxPresets[(i + step + count) % count];
 		}
-
-		return kWorkspaceGrid.boxSize;
+		return kWorkspaceGrid;
 	}
 
 } // namespace vitru

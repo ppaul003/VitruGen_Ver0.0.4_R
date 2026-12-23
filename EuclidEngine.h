@@ -206,6 +206,7 @@ private:
 	bool m_displayEnabled = true;
 	bool m_exiting = false;
 	bool m_cleaned = false;
+	KeyboardInput::KeySignal m_heldShellCommand = KeyboardInput::KEY_NONE;
 	KeyboardInput::KeySignal m_heldAdjustmentSignal =
 		KeyboardInput::KEY_NONE;
 	unsigned char m_heldAdjustmentRawKey = 0;

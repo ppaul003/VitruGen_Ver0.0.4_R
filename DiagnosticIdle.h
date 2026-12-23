@@ -3,6 +3,7 @@
 
 #include "IWorkspace.h"
 #include "WorkspaceGrid.h"
+#include "GlobalIllumination.h"
 
 #include <cstddef>
 #include <vector>
@@ -13,6 +14,17 @@ class DiagnosticIdle :
 	public IWorkspace {
 
 public:
+	enum class BoxResizePhase {
+		Idle, SetHold, ExpandBoundary, WaitForExpandSliceCenter,
+		ExpandPlane, ExpandGrid, WaitForShrinkSliceCenter,
+		ShrinkGrid, ShrinkPlane, ShrinkBoundary,
+		WaitForExpandSliceStart, ExpandPlaneSweep, RepositionOuterSlice,
+		RevealOuterGrid, WaitForShrinkSliceStart, ShrinkPlaneSweep
+	};
+
+	bool boxResizeActive() const { return m_boxResizePhase != BoxResizePhase::Idle; }
+	BoxResizePhase boxResizePhase() const { return m_boxResizePhase; }
+
 	enum class VisualTransitionState {
 		Idle = 0,
 
@@ -63,7 +75,7 @@ public:
 	bool grid2DEnterVisualComplete() const { return m_grid2DEnterComplete; }
 	bool grid2DReturnVisualComplete() const { return m_grid2DReturnComplete; }
 
-	bool illuminationEditing() const;
+	bool illuminationEditing() const { return m_lightStage != LightStage::Off; }
 	bool allowsInputRepeat(const WorkspaceInputEvent& input) const override;
 
 	float previewRotationDegrees() const { return m_previewRotationDegrees; }
@@ -84,8 +96,11 @@ private:
 	void moveGlobalShellCursor(int direciton);
 	void adjustGlobalShellValue(int direciton);
 
-	//bool globalShellConfigRead() const;
-	//const char* simulationBoxSizeName() const;
+	void startNextResizeStep();
+	void updateBoxResize(float dt, WorkspaceServices& services);
+	void completeBoxResize(WorkspaceServices& services);
+	void waitForSliceCenter(BoxResizePhase phase);
+	void waitForSliceStart(BoxResizePhase phase);
 
 private:
 	static constexpr float kPreviewRotationSpeed = 25.0f;
@@ -112,8 +127,33 @@ private:
 	bool m_grid2DEnterComplete = false;
 	bool m_grid2DReturnComplete = false;
 
-	int m_requestedSimBoxSize = vitru::kWorkspaceGrid.boxSize;
-	int m_globalIlluminationDeg = 45;
+	// Only a completed step publishes a new model grid to the renderer.
+	vitru::WorkspaceGrid m_activePreset = vitru::kWorkspaceGrid;
+	vitru::WorkspaceGrid m_requestedPreset = vitru::kWorkspaceGrid;
+	vitru::WorkspaceGrid m_nextPreset = vitru::kWorkspaceGrid;
+	BoxResizePhase m_boxResizePhase = BoxResizePhase::Idle;
+	static constexpr float kResizeHoldDuration = 0.20f;
+	static constexpr float kResizeStageDuration = 0.50f;
+	static constexpr float kResizeSweepDuration = 1.50f;
+	static constexpr float kSliceRepositionDuration = 0.25f;
+
+	int m_visualGridDim = vitru::kWorkspaceGrid.dimension;
+	float m_visualBoundarySize = static_cast<float>(vitru::kWorkspaceGrid.boxSize);
+	float m_visualGridSize = static_cast<float>(vitru::kWorkspaceGrid.boxSize);
+	float m_visualPlaneSize = static_cast<float>(vitru::kWorkspaceGrid.boxSize);
+	float m_visualInnerSize = static_cast<float>(vitru::kWorkspaceGrid.boxSize);
+	float m_visualPlanePosition = 0.0f;
+	float m_resizeSliceStart = 0.0f;
+	float m_resizeSliceCenter = 0.5f;
+	float m_sweepProgress = 0.0f;
+	float m_resizePhaseElapsed = 0.0f;
+
+	enum class LightStage { Off, TiltRing, PlaceLight };
+	LightStage m_lightStage = LightStage::Off;
+	vitru::GlobalIllumination m_illumination;
+	vitru::GlobalIllumination m_lightDraft;
+	void editIllumination(WorkspaceInputAction action, WorkspaceServices& services);
+	void endIlluminationEdit(WorkspaceServices& services);
 
 	float m_previewRotationDegrees = 0.0f;
 

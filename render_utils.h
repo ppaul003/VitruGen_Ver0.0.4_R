@@ -18,11 +18,14 @@ static const char* vertexShader = STRINGIFY(
 	uniform float pointScale;
 	uniform float densityScale;
 	uniform float densityOffset;
+	uniform vec3 uLightDir;
+	varying vec3 vLightEye;
 
 	void main() {
 		vec3 posEye = vec3(gl_ModelViewMatrix * vec4(gl_Vertex.xyz, 1.0));
 		float dist = length(posEye);
 		gl_PointSize = radius * (pointScale / dist);
+		vLightEye = normalize(gl_NormalMatrix * uLightDir);
 
 		gl_TexCoord[0] = gl_MultiTexCoord0;
 		gl_Position = gl_ModelViewProjectionMatrix * vec4(gl_Vertex.xyz, 1.0);
@@ -32,9 +35,9 @@ static const char* vertexShader = STRINGIFY(
 );
 
 static const char* spherePixelShader = STRINGIFY(
-	uniform vec3 uLightDir;
+	varying vec3 vLightEye;
 	void main() {
-		vec3 lightDir = normalize(uLightDir);
+		vec3 lightDir = normalize(vLightEye);
 
 		vec3 N;
 		N.xy = gl_TexCoord[0].xy * vec2(2.0, -2.0) + vec2(-1.0, 1.0);
@@ -45,7 +48,8 @@ static const char* spherePixelShader = STRINGIFY(
 
 		float diffuse = max(0.0, dot(lightDir, N));
 
-		gl_FragColor = gl_Color * diffuse;
+		float lighting = 0.18 + 0.82 * diffuse;
+		gl_FragColor = vec4(gl_Color.rgb * lighting, gl_Color.a);
 	}
 );
 
@@ -104,20 +108,26 @@ static const char* lightFragShader = STRINGIFY(
 //     location 1 -> normal
 //     queried      -> texcoord
 //
-// Lighting is evaluated in eye space because gl_NormalMatrix transforms
-// object-space normals into the current model-view coordinate system.
+// Both shaders receive a direction toward the light in workspace XYZ.
+// Current previews use view rotations, translations and a uniform fit scale.
+// Transform both vectors to eye space so orbiting does not move the source.
 // -----------------------------------------------------------------------------
 
 static const char* modelVertexShader = STRINGIFY(
 	attribute vec3 position;
 	attribute vec3 normal;
 	attribute vec2 texcoord;
+	uniform vec3 uLightDir;
 
 	varying vec3 vNormalEye;
+	varying vec3 vLightEye;
+	varying vec3 vPositionEye;
 	varying vec2 vTexcoord;
 
 	void main() {
 		vNormalEye = normalize(gl_NormalMatrix * normal);
+		vLightEye = normalize(gl_NormalMatrix * uLightDir);
+		vPositionEye = vec3(gl_ModelViewMatrix * vec4(position, 1.0));
 		vTexcoord = texcoord;
 
 		gl_Position = gl_ModelViewProjectionMatrix *
@@ -125,12 +135,16 @@ static const char* modelVertexShader = STRINGIFY(
 	}
 );
 
+// Legacy inward-wound meshes are visible from the back. Orient their
+// back-facing normals toward the viewer without changing imported mesh data.
+// Keep the sign of N dot L so a light behind a surface still leaves it dim.
 static const char* modelFragmentShader = STRINGIFY(
 	varying vec3 vNormalEye;
+	varying vec3 vLightEye;
+	varying vec3 vPositionEye;
 	varying vec2 vTexcoord;
 	
 	uniform vec4 uColor;
-	uniform vec3 uLightDir;
 	uniform float uAmbient;
 	uniform sampler2D uBaseColorTexture;
 	uniform int uUseBaseColorTexture;
@@ -143,7 +157,8 @@ static const char* modelFragmentShader = STRINGIFY(
 
 	void main() {
 		vec3 N = normalize(vNormalEye);
-		vec3 L = normalize(uLightDir);
+		vec3 L = normalize(vLightEye);
+		if (!gl_FrontFacing && dot(N, vPositionEye) > 0.0) N = -N;
 
 		float diffuse = max(dot(N, L), 0.0);
 		float lighting = clamp(uAmbient + (1.0 - uAmbient) * diffuse, 0.0, 1.0);

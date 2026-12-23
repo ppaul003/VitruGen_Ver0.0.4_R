@@ -419,7 +419,6 @@ private:
 	void placeAnchor();
 	void syncParticleRendering(WorkspaceServices& services);
 	void updateCameraIntent(WorkspaceServices& services) const;
-	void configureWorkspaceGrid(WorkspaceServices& services) const;
 
 	void resetRuntimeTraversal();
 	void handleReferencePrimaryAction();

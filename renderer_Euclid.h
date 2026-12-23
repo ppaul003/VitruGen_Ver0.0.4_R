@@ -24,6 +24,7 @@
 #include <vector_types.h>
 
 #include "WorkspaceGrid.h"
+#include "GlobalIllumination.h"
 #include "particleSystem.h"
 #include "StaticParticleAsset.h"
 #include "PngImage.h"
@@ -34,8 +35,11 @@
 
 class EuclidRenderer {
 public:
-	void setGlobalIlluminationAngle(int degrees);
-	void drawGlobalLightProxy();
+	void setGlobalIllumination(const vitru::GlobalIllumination& light) {
+		m_globalLightDir = light.direction();
+	}
+	const glm::vec3& globalLightDirection() const { return m_globalLightDir; }
+	void drawGlobalLightProxy(const vitru::GlobalIllumination& light);
 	enum DisplayMode {
 		PARTICLE_POINTS,
 		PARTICLE_SPHERES,
@@ -134,14 +138,12 @@ public:
 	void setWindowSize(int w, int h) { m_window_w = w; m_window_h = h; }
 	void setFOV(float fov) { m_fov = fov; }
 
-	void setSimBoxSize(int x) { m_simBox = x; }
-	int getSimBoxSize() const { return m_simBox; }
-
-	void setGridDimSize(int x) { m_gridDimSize = x; }
-	int getGridDimSize() const { return m_gridDimSize; }
-
-	void setGridMajorEvery(int x) { m_gridMajorEvery = x; }
-	int getGridMajorEvery() const { return m_gridMajorEvery; }
+	void setWorkspaceGrid(const vitru::WorkspaceGrid& grid) {
+		if (grid.available()) m_workspaceGrid = grid;
+	}
+	int getSimBoxSize() const { return m_workspaceGrid.boxSize; }
+	int getGridDimSize() const { return m_workspaceGrid.dimension; }
+	int getGridMajorEvery() const { return m_workspaceGrid.majorEvery; }
 
 	void setGridStyle(int majorEvery, bool drawMinor);
 
@@ -382,7 +384,7 @@ public:
 
 	GLsizei getParticleMeshVertexCount() const { return m_particleMeshVertexCount; }
 
-	bool hasParticleMeshOBJ() const { return m_particleMeshLoaded && m_particleMeshVBO != m_particleMeshVertexCount > 0; }
+	bool hasParticleMeshOBJ() const { return m_particleMeshLoaded && m_particleMeshVBO != 0 && m_particleMeshVertexCount > 0; }
 	bool loadParticleMeshOBJ(const char* filename);
 	bool loadParticleStaticAsset(const vitru::StaticParticleAsset& asset);
 	bool particleIntersectsSlice(const ParticleProxy3D& p, int slice) const;
@@ -518,7 +520,8 @@ protected:
 		const float pos[4],
 		float radius,
 		const float color[4],
-		bool emissiveBlend
+		bool emissiveBlend,
+		const glm::vec3& lightDirection
 	);
 
 	bool checkShader(GLuint shader, const char* label);
@@ -526,7 +529,10 @@ protected:
 	void computeParticleMeshBounds();
 
 private:
-	static constexpr float kSimBoxSize = 4.0f;
+	// Model workplane units are independent of the CUDA volume texture.
+	float workplaneZ(int slice) const { return -m_workspaceGrid.origin() * slice / 64.0f; }
+
+	static constexpr float kSimBoxSize = static_cast<float>(vitru::kWorkspaceGrid.boxSize);
 	static constexpr float kSimHalfBox = kSimBoxSize * 0.5f;
 	static constexpr int kMajorEvery = 8;
 	static constexpr int kGridDim = 16;
@@ -546,9 +552,7 @@ private:
 	bool m_particleMeshLoaded = false;
 	bool m_particleHighlighted = false;
 
-	int m_simBox = vitru::kWorkspaceGrid.boxSize;
-	int m_gridDimSize = vitru::kWorkspaceGrid.dimension;
-	int m_gridMajorEvery = vitru::kWorkspaceGrid.majorEvery;
+	vitru::WorkspaceGrid m_workspaceGrid = vitru::kWorkspaceGrid;
 
 	float m_fov = 60.0f;
 	int m_window_w = 1920;
@@ -568,7 +572,7 @@ private:
 	float* m_rad;
 	float* m_pos;
 
-	glm::vec3 m_globalLightDir = glm::vec3(0.577350269f);
+	glm::vec3 m_globalLightDir = vitru::GlobalIllumination{}.direction();
 	GLuint m_program0; // sphere shader
 	GLuint m_program1; // sphere light
 	GLuint m_meshProgram; // OBJ triangle mesh shader

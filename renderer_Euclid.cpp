@@ -262,7 +262,7 @@ EuclidRenderer::~EuclidRenderer() {
 }
 
 void EuclidRenderer::setGridStyle(int majorEvery, bool drawMinor) {
-    m_gridMajorEvery = std::max(1, majorEvery);
+    m_workspaceGrid.majorEvery = std::max(1, majorEvery);
     m_drawMinorGrid = drawMinor;
 }
 
@@ -311,7 +311,7 @@ void EuclidRenderer::drawAxes() {
 }
 
 void EuclidRenderer::drawWorkspaceBoundary() {
-    const float s = kSimHalfBox;
+    const float s = -m_workspaceGrid.origin();
 
     glUseProgram(0);
     glDisable(GL_TEXTURE_2D);
@@ -350,7 +350,7 @@ void EuclidRenderer::drawWorkspaceBoundary() {
 }
 
 void EuclidRenderer::drawWorkspaceMajorGrid() {
-    const float s = kSimHalfBox;
+    const float s = -m_workspaceGrid.origin();
 
     glUseProgram(0);
     glDisable(GL_TEXTURE_2D);
@@ -364,12 +364,10 @@ void EuclidRenderer::drawWorkspaceMajorGrid() {
 
     glBegin(GL_LINES);
 
-    const int majorEvery = 4;
-
-    for (int i = 0; i <= kGridDim; i++) {
-        if ((i % majorEvery) != 0) continue;
-
-        const float v = -s + i * kCellSize;
+    // The model preview shows every other major line, as in the original 4-unit view.
+    const int stride = 2 * m_workspaceGrid.majorEvery;
+    for (int i = 0; i <= m_workspaceGrid.dimension; i += stride) {
+        const float v = -s + i * m_workspaceGrid.cellSize();
 
         // XY plane lines at z = 0
         glVertex3f(-s, v, 0.0f); glVertex3f(s, v, 0.0f);
@@ -693,12 +691,7 @@ void EuclidRenderer::setVertexBuffer(unsigned int vbo, int numParticles) {
 // =============================================================================
 EuclidRenderer::UniformGrid EuclidRenderer::workspaceGrid() const {
 
-    const vitru::WorkspaceGrid spec{
-        m_simBox,
-        m_gridDimSize,
-        m_gridMajorEvery
-    };
-
+    const auto& spec = m_workspaceGrid;
     UniformGrid grid;
 
     grid.dimensions = ivec3(spec.dimension);
@@ -713,7 +706,7 @@ EuclidRenderer::UniformGrid EuclidRenderer::workspaceGrid() const {
 // STANDARD GRID_3D WORKSPACE DISPLAY
 // =============================================================================
 void EuclidRenderer::displayWorkspaceGrid3D() {
-    if (m_gridDimSize <= 0 || m_simBox <= 0)
+    if (!m_workspaceGrid.available())
         return;
 
     const auto grid = workspaceGrid();
@@ -1484,30 +1477,43 @@ void EuclidRenderer::drawUniformGridZRange(
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
     const auto drawLattice = [&](bool majorOnly) {
-        for (int yIdx = 0; yIdx <= grid.dimensions.y; ++yIdx) {
+        for (int yIdx = 0; yIdx <= grid.dimensions.y; yIdx++) {
+
             if (majorOnly && (yIdx % majorEvery) != 0) continue;
             const float y = min.y + static_cast<float>(yIdx) * grid.cellSize.y;
-            for (int zIdx = 0; zIdx <= grid.dimensions.z; ++zIdx) {
+
+            for (int zIdx = 0; zIdx <= grid.dimensions.z; zIdx++) {
+
                 if (majorOnly && (zIdx % majorEvery) != 0) continue;
                 const float z = min.z + static_cast<float>(zIdx) * grid.cellSize.z;
+
                 if (z < visibleMinZ || z > visibleMaxZ) continue;
-                glVertex3f(min.x, y, z); glVertex3f(max.x, y, z);
+                glVertex3f(min.x, y, z);
+                glVertex3f(max.x, y, z);
             }
         }
-        for (int xIdx = 0; xIdx <= grid.dimensions.x; ++xIdx) {
+        for (int xIdx = 0; xIdx <= grid.dimensions.x; xIdx++) {
+
             if (majorOnly && (xIdx % majorEvery) != 0) continue;
             const float x = min.x + static_cast<float>(xIdx) * grid.cellSize.x;
-            for (int zIdx = 0; zIdx <= grid.dimensions.z; ++zIdx) {
+
+            for (int zIdx = 0; zIdx <= grid.dimensions.z; zIdx++) {
+
                 if (majorOnly && (zIdx % majorEvery) != 0) continue;
                 const float z = min.z + static_cast<float>(zIdx) * grid.cellSize.z;
+
                 if (z < visibleMinZ || z > visibleMaxZ) continue;
-                glVertex3f(x, min.y, z); glVertex3f(x, max.y, z);
+                glVertex3f(x, min.y, z);
+                glVertex3f(x, max.y, z);
             }
         }
-        for (int xIdx = 0; xIdx <= grid.dimensions.x; ++xIdx) {
+        for (int xIdx = 0; xIdx <= grid.dimensions.x; xIdx++) {
+
             if (majorOnly && (xIdx % majorEvery) != 0) continue;
             const float x = min.x + static_cast<float>(xIdx) * grid.cellSize.x;
-            for (int yIdx = 0; yIdx <= grid.dimensions.y; ++yIdx) {
+
+            for (int yIdx = 0; yIdx <= grid.dimensions.y; yIdx++) {
+
                 if (majorOnly && (yIdx % majorEvery) != 0) continue;
                 const float y = min.y + static_cast<float>(yIdx) * grid.cellSize.y;
                 glVertex3f(x, y, visibleMinZ);
@@ -1663,7 +1669,7 @@ void EuclidRenderer::_initGL() {
         if (m_meshAmbientLocation >= 0) {
             glUniform1f(
                 m_meshAmbientLocation,
-                0.15f
+                0.18f
             );
         }
         if (m_meshSamplerLocation >= 0) glUniform1i(m_meshSamplerLocation, 0);
@@ -1905,7 +1911,7 @@ void EuclidRenderer::displayGrid() {
         drawAxes();
 
     const int major =
-        std::max(1, m_gridMajorEvery);
+        std::max(1, m_workspaceGrid.majorEvery);
 
     if (m_gridMode == GRID_3D) {
         // bounding box
@@ -2447,7 +2453,8 @@ void EuclidRenderer::displayParticleWorkspace(
                 pos,
                 rad,
                 color,
-                false
+                false,
+                m_globalLightDir
             );
 
             // Highlight / selected emissive pass.
@@ -2464,7 +2471,8 @@ void EuclidRenderer::displayParticleWorkspace(
                     pos,
                     rad * 1.35f,
                     highlightColor,
-                    true
+                    true,
+                    m_globalLightDir
                 );
             }
         }
@@ -2632,7 +2640,7 @@ void EuclidRenderer::displayTextureMapStaticParticlePreview(
         const double scale = static_cast<double>(2.0f * previewRadius /
             m_particleMeshMaxExtent);
         m_textureMapPreviewScreenVertices.reserve(m_particleMeshVerts.size());
-        for (const glm::vec3& vertex : m_particleMeshVerts) {
+        for (const vec3& vertex : m_particleMeshVerts) {
             const double localX = static_cast<double>(
                 vertex.x - m_particleMeshCenter.x) * scale;
             const double localY = static_cast<double>(
@@ -2683,22 +2691,28 @@ void EuclidRenderer::displayTextureMapStaticParticlePreview(
 }
 
 bool EuclidRenderer::hitTestTextureMapPreview(int x, int y) const {
-    const glm::vec2 point(static_cast<float>(x), static_cast<float>(y));
-    auto edge = [](const glm::vec2& a, const glm::vec2& b,
-        const glm::vec2& p) {
-        return (p.x - a.x) * (b.y - a.y) -
-            (p.y - a.y) * (b.x - a.x);
+    const vec2 point(static_cast<float>(x), static_cast<float>(y));
+
+    auto edge = [](const vec2& a, const vec2& b, const vec2& p) {
+        return 
+            (p.x - a.x) * 
+            (b.y - a.y) - (p.y - a.y) * 
+            (b.x - a.x);
     };
-    for (std::size_t i = 0u;
-        i + 2u < m_textureMapPreviewScreenVertices.size(); i += 3u) {
-        const glm::vec2& a = m_textureMapPreviewScreenVertices[i];
-        const glm::vec2& b = m_textureMapPreviewScreenVertices[i + 1u];
-        const glm::vec2& c = m_textureMapPreviewScreenVertices[i + 2u];
+
+    for (size_t i = 0u; i + 2u < m_textureMapPreviewScreenVertices.size(); i += 3u) {
+
+        const vec2& a = m_textureMapPreviewScreenVertices[i];
+        const vec2& b = m_textureMapPreviewScreenVertices[i + 1u];
+        const vec2& c = m_textureMapPreviewScreenVertices[i + 2u];
+
         const float ab = edge(a, b, point);
         const float bc = edge(b, c, point);
         const float ca = edge(c, a, point);
+
         const bool negative = ab < 0.0f || bc < 0.0f || ca < 0.0f;
         const bool positive = ab > 0.0f || bc > 0.0f || ca > 0.0f;
+
         if (!(negative && positive)) return true;
     }
     return false;
@@ -2706,11 +2720,11 @@ bool EuclidRenderer::hitTestTextureMapPreview(int x, int y) const {
 
 void EuclidRenderer::displayTextureMapPixelEditor(
     const vitru::ImageRGBA8& atlasImage,
-    std::uint32_t faceIndex,
-    std::uint32_t gridDivisions,
+    uint32_t faceIndex,
+    uint32_t gridDivisions,
     int cursorX,
     int cursorY,
-    const std::vector<vitru::Vec2>& contourPoints,
+    const vector<vitru::Vec2>& contourPoints,
     bool contourClosed,
     float editorZoom,
     float transitionVisibility) {
@@ -2784,26 +2798,29 @@ void EuclidRenderer::displayTextureMapPixelEditor(
     // the CPU texture buffer or saved output.
     if (m_particleMeshUVs.size() == m_particleMeshVerts.size() &&
         (m_particleMeshUVs.size() % 3u) == 0u) {
+
         auto drawUvGeometry = [&](float width, float r, float g,
             float b, float alpha) {
+
             glLineWidth(width);
             glColor4f(r, g, b, alpha);
             glBegin(GL_LINES);
-            for (std::size_t i = 0u; i + 2u < m_particleMeshUVs.size(); i += 3u) {
-                const glm::vec2 centroid =
+
+            for (size_t i = 0u; i + 2u < m_particleMeshUVs.size(); i += 3u) {
+
+                const vec2 centroid =
                     (m_particleMeshUVs[i] + m_particleMeshUVs[i + 1u] +
                         m_particleMeshUVs[i + 2u]) / 3.0f;
-                const int triangleColumn = (std::min)(2,
-                    (std::max)(0, static_cast<int>(std::floor(centroid.x * 3.0f))));
-                const int triangleRow = (std::min)(1,
-                    (std::max)(0, static_cast<int>(std::floor(centroid.y * 2.0f))));
+
+                const int triangleColumn = (std::min)(2,(std::max)(0, static_cast<int>(floor(centroid.x * 3.0f))));
+                const int triangleRow = (std::min)(1,(std::max)(0, static_cast<int>(floor(centroid.y * 2.0f))));
+                
                 if (triangleColumn != static_cast<int>(faceIndex % 3u) ||
                     triangleRow != static_cast<int>(faceIndex / 3u)) continue;
+
                 for (int edgeIndex = 0; edgeIndex < 3; edgeIndex++) {
-                    const glm::vec2& a = m_particleMeshUVs[
-                        i + static_cast<std::size_t>(edgeIndex)];
-                    const glm::vec2& bPoint = m_particleMeshUVs[
-                        i + static_cast<std::size_t>((edgeIndex + 1) % 3)];
+                    const vec2& a = m_particleMeshUVs[i + static_cast<size_t>(edgeIndex)];
+                    const vec2& bPoint = m_particleMeshUVs[i + static_cast<size_t>((edgeIndex + 1) % 3)];
                     const float ax = (a.x - u0) / (u1 - u0);
                     const float ay = (a.y - v0) / (v1 - v0);
                     const float bx = (bPoint.x - u0) / (u1 - u0);
@@ -2822,7 +2839,7 @@ void EuclidRenderer::displayTextureMapPixelEditor(
 
     glLineWidth(1.0f);
     glBegin(GL_LINES);
-    for (std::uint32_t i = 0u; i <= gridDivisions; i++) {
+    for (uint32_t i = 0u; i <= gridDivisions; i++) {
         const float t = static_cast<float>(i) /
             static_cast<float>(gridDivisions);
         if ((i % 8u) == 0u)
@@ -2863,7 +2880,7 @@ void EuclidRenderer::displayTextureMapPixelEditor(
 
         glPointSize(10.0f);
         glBegin(GL_POINTS);
-        for (std::size_t i = 0; i < contourPoints.size(); i++) {
+        for (size_t i = 0; i < contourPoints.size(); i++) {
             if (i == 0u)
                 glColor4f(0.1f, 1.0f, 0.25f, visibility);
             else if (i + 1u == contourPoints.size())
@@ -3365,7 +3382,7 @@ void EuclidRenderer::displayActiveVoxelWireFrame(
     float thetaRad,
     float phiRad,
     float zs,
-    const std::vector<uint>& activeVoxelIds,
+    const vector<uint>& activeVoxelIds,
     int gridX, int gridY, int gridZ,
     int maxBoxes,
     float alpha) {
@@ -4266,13 +4283,15 @@ void EuclidRenderer::displaySPMirrorGuides(
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-    const vec3 n = glm::normalize(vec3(
+    const vec3 n = normalize(vec3(
         static_cast<float>(injectionDx),
         static_cast<float>(injectionDy),
-        static_cast<float>(injectionDz)));
+        static_cast<float>(injectionDz))
+    );
+
     const vec3 seed = fabsf(n.y) < 0.90f ? vec3(0.0f, 1.0f, 0.0f) : vec3(1.0f, 0.0f, 0.0f);
-    const vec3 u = glm::normalize(glm::cross(seed, n));
-    const vec3 v = glm::normalize(glm::cross(n, u));
+    const vec3 u = normalize(cross(seed, n));
+    const vec3 v = normalize(cross(n, u));
     const float half = 0.48f * static_cast<float>(volumeDim);
     const float chamberStep = static_cast<float>(volumeDim);
     const vec3 primaryCenter = n * chamberStep;
@@ -4281,17 +4300,23 @@ void EuclidRenderer::displaySPMirrorGuides(
     const vec3 primaryBrushCenter =
         primaryCenter * (1.0f - railT) +
         vec3(brushOffsetX, brushOffsetY, brushOffsetZ);
+
     const vec3 mirrorBrushCenter = primaryBrushCenter -
-        2.0f * glm::dot(primaryBrushCenter, n) * n;
-    const vec3 previewOrigin = editingVoxel1 && !sharedOverlapActive
-        ? primaryCenter : vec3(0.0f);
+        2.0f * dot(primaryBrushCenter, n) * n;
+
+    const vec3 previewOrigin = 
+        editingVoxel1 && !sharedOverlapActive
+        ? primaryCenter 
+        : vec3(0.0f);
+
     glTranslatef(-previewOrigin.x, -previewOrigin.y, -previewOrigin.z);
 
     // Stable 3 x 3 plane grid through VOLUME_0 center.
     glLineWidth(1.5f);
     glColor4f(0.55f, 0.70f, 1.0f, sharedOverlapActive ? 0.16f : 0.32f);
     glBegin(GL_LINES);
-    for (int i = -3; i <= 3; ++i) {
+
+    for (int i = -3; i <= 3; i++) {
         const float t = half * static_cast<float>(i) / 3.0f;
         const vec3 a = u * t - v * half;
         const vec3 b = u * t + v * half;
@@ -4336,7 +4361,7 @@ void EuclidRenderer::displaySPMirrorGuides(
 
     // One authored rail position drives both reflected brush markers.
     const float tick = 0.045f * static_cast<float>(volumeDim);
-    for (int side = 0; side < 2; ++side) {
+    for (int side = 0; side < 2; side++) {
         const vec3 marker = side == 0 ? primaryBrushCenter : mirrorBrushCenter;
         if (side == 0) glColor4f(1.0f, 0.40f, 0.04f, 0.94f);
         else glColor4f(0.05f, 0.88f, 1.0f, 0.94f);
@@ -5015,13 +5040,14 @@ void EuclidRenderer::drawParticleSphere(
     const float pos[4],
     float radius,
     const float color[4],
-    bool emissiveBlend) {
+    bool emissiveBlend,
+    const vec3& lightDirection) {
 
     if (!program) return;
 
     glUseProgram(program);
     if (program == m_program0)
-        glUniform3fv(glGetUniformLocation(program, "uLightDir"), 1, &m_globalLightDir.x);
+        glUniform3fv(glGetUniformLocation(program, "uLightDir"), 1, &lightDirection.x);
 
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_POINT_SPRITE_ARB);
@@ -5419,19 +5445,10 @@ void EuclidRenderer::drawParticleMeshOBJ(
     }
 
     if (m_meshLightDirLocation >= 0) {
-        // Same diagonal lighting direction used by
-        // the particle sphere shader.
-        glUniform3f(
-            m_meshLightDirLocation,
-            m_globalLightDir.x, m_globalLightDir.y, m_globalLightDir.z
-        );
+        glUniform3fv(m_meshLightDirLocation, 1, &m_globalLightDir.x);
     }
-
-    if (m_meshAmbientLocation >= 0) {
-        // Zero matches the particle sphere's pure
-        // directional diffuse shading.
-        glUniform1f(m_meshAmbientLocation, 0.0f);
-    }
+    // Restore the fill after an unlit selection outline or wireframe pass.
+    if (m_meshAmbientLocation >= 0) glUniform1f(m_meshAmbientLocation, 0.18f);
 
     glBindBuffer(GL_ARRAY_BUFFER, m_particleMeshVBO);
 
@@ -6106,14 +6123,8 @@ void EuclidRenderer::drawXYWorkplane(
     bool hoverValid,
     float hoverX,
     float hoverY) {
-    const float s = kSimHalfBox;      // should be 2.0f
-    const int sliceRange = 64;
-
-    // slice = -64 -> z = -2
-    // slice =   0 -> z =  0
-    // slice =  64 -> z = +2
-    const float z =
-        (static_cast<float>(slice) / static_cast<float>(sliceRange)) * s;
+    const float s = -m_workspaceGrid.origin();
+    const float z = workplaneZ(slice);
 
     glUseProgram(0);
     glDisable(GL_TEXTURE_2D);
@@ -6137,8 +6148,9 @@ void EuclidRenderer::drawXYWorkplane(
     glVertex3f(-s, s, z);
     glEnd();
 
-    // Dense XY grid lines.
-    const int divisions = 16;
+    // The original 64-cell box shows 16 workplane divisions per half-axis.
+    const int divisions = m_workspaceGrid.dimension / 4;
+    const int majorEvery = m_workspaceGrid.majorEvery / 2;
 
     glLineWidth(1.0f);
     glBegin(GL_LINES);
@@ -6150,8 +6162,7 @@ void EuclidRenderer::drawXYWorkplane(
         const float x = t * s;
         const float y = t * s;
 
-        // Major lines every 4 divisions.
-        if ((i % 4) == 0) {
+        if ((i % majorEvery) == 0) {
             glColor4f(0.75f, 0.85f, 1.0f, 0.45f);
         }
         else {
@@ -6689,14 +6700,8 @@ bool EuclidRenderer::loadParticleStaticAsset(
 }
 
 bool EuclidRenderer::particleIntersectsSlice(const ParticleProxy3D& p, int slice) const {
-    const float s = kSimHalfBox;
-    const int sliceRange = 64;
-
-    const float z =
-        (static_cast<float>(slice) / static_cast<float>(sliceRange)) * s;
-
-    const float sliceThickness = s / static_cast<float>(sliceRange);
-
+    const float z = workplaneZ(slice);
+    const float sliceThickness = workplaneZ(1);
     return fabs(p.position.z - z) <= sliceThickness;
 }
 
@@ -6716,39 +6721,94 @@ bool EuclidRenderer::checkShader(
     return true;
 }
 
-// Eye-space orbit about +Y: constant elevation asin(1/sqrt(3)).
-// L(theta) = (sqrt(2/3)*cos(theta), 1/sqrt(3), sqrt(2/3)*sin(theta)).
-// Unit length at every angle; 45 degrees is exactly the legacy diagonal.
-void EuclidRenderer::setGlobalIlluminationAngle(int degrees) {
-    const float theta = ((degrees % 360 + 360) % 360) * 0.017453292519943295f;
-    m_globalLightDir = vec3(sqrtf(2.0f / 3.0f) * cosf(theta),
-        sqrtf(1.0f / 3.0f), sqrtf(2.0f / 3.0f) * sinf(theta));
-}
-
-void EuclidRenderer::drawGlobalLightProxy() {
-    GLfloat modelView[16];
-    GLint oldProgram;
-    glGetFloatv(GL_MODELVIEW_MATRIX, modelView);
+// The caller has applied the same view yaw as the diagnostic cube. Keep the
+// ring, marker and preview sphere together in workspace coordinates.
+void EuclidRenderer::drawGlobalLightProxy(const vitru::GlobalIllumination& light) {
+    GLint oldProgram = 0;
+    GLfloat view[16];
+    glGetFloatv(GL_MODELVIEW_MATRIX, view);
     glGetIntegerv(GL_CURRENT_PROGRAM, &oldProgram);
     glPushAttrib(GL_ALL_ATTRIB_BITS);
+    glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT);
     glUseProgram(0);
     glDisable(GL_LIGHTING);
     glDisable(GL_TEXTURE_2D);
-    glDisable(GL_DEPTH_TEST); // Keep the direction marker legible behind the grid.
-    glPushMatrix();
-    glLoadIdentity();
-    // Anchor at the preview origin, but orient in the shaders' eye space.
-    glTranslatef(modelView[12], modelView[13], modelView[14]);
-    const vec3 position = m_globalLightDir * 3.5f;
-    glColor4f(1.0f, 0.85f, 0.25f, 1.0f);
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glEnable(GL_LINE_SMOOTH);
+
+    const float radius = 0.89f * getSimBoxSize();
+    const vec3 direction = light.direction();
+    const vec3 marker = radius * direction;
+    const auto vertex = [](const vec3& p) { glVertex3fv(&p.x); };
+    const auto ringColor = [&](const vec3& p) {
+        // Fade the far arc to disambiguate front and back at grazing angles.
+        const float z = view[2] * p.x + view[6] * p.y + view[10] * p.z;
+        glColor4f(1.0f, 0.18f, 0.19f, 0.73f + 0.27f * z);
+    };
+
+    glLineWidth(1.5f);
+    glColor4f(1.0f, 0.22f, 0.20f, 0.55f);
+    glBegin(GL_LINES);
+    glVertex3f(-radius, 0, 0);
+    glVertex3f( radius, 0, 0);
+    glEnd();
+
+    glLineWidth(2.5f);
+    glBegin(GL_LINE_LOOP);
+    for (int i = 0; i < 240; ++i) {
+        const vec3 p = light.pointOnRing(i * 1.5f);
+        ringColor(p);
+        vertex(radius * p);
+    }
+    glEnd();
+
+    glLineWidth(1.5f);
+    glBegin(GL_LINES);
+    for (int i = 0; i < 360; i += 5) {
+        const vec3 p = light.pointOnRing(static_cast<float>(i));
+        const bool major = i % 45 == 0;
+        const float length = major ? 0.055f : (i % 15 == 0 ? 0.031f : 0.015f);
+        if (major) glColor4f(1.0f, 0.72f, 0.67f, 1.0f);
+        else ringColor(p);
+        vertex(radius * p);
+        vertex(radius * (1.f - length) * p);
+    }
+    glEnd();
+
+    glColor4f(1.0f, 0.54f, 0.48f, 1.f);
+    glRasterPos3f(1.035f * radius, 0, 0);
+    glutBitmapString(GLUT_BITMAP_HELVETICA_12, reinterpret_cast<const unsigned char*>("+X"));
+    glRasterPos3f(-1.085f * radius, 0, 0);
+    glutBitmapString(GLUT_BITMAP_HELVETICA_12, reinterpret_cast<const unsigned char*>("-X"));
+
+    // A gold spoke ties the marker to the center. Use the actual particle
+    // shader to preview the draft without changing any committed uniforms.
     glLineWidth(2.0f);
+    glColor4f(1.0f, 0.80f, 0.28f, 0.9f);
     glBegin(GL_LINES);
     glVertex3f(0, 0, 0);
-    glVertex3f(position.x, position.y, position.z);
+    vertex(marker);
     glEnd();
-    glTranslatef(position.x, position.y, position.z);
-    glutSolidSphere(0.14, 16, 12); // Unlit, opaque emissive marker.
+    glDepthFunc(GL_ALWAYS);
+    const float center[4] = { 0, 0, 0, 1 };
+    const float silver[4] = { 0.84f, 0.91f, 1.0f, 1.0f };
+    drawParticleSphere(m_program0, center, 0.185f * radius, silver, false, direction);
+
+    // Always expose the marker, even when it is behind the box.
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glPushMatrix();
+    glTranslatef(marker.x, marker.y, marker.z);
+    glColor4f(1.0f, 0.60f, 0.10f, 0.20f);
+    glutSolidSphere(0.066f * radius, 24, 16);
+    glColor4f(1.0f, 0.84f, 0.26f, 1.0f);
+    glutSolidSphere(0.040f * radius, 24, 16);
     glPopMatrix();
+    glPopClientAttrib();
     glPopAttrib();
     glUseProgram(static_cast<GLuint>(oldProgram));
 }

@@ -212,8 +212,7 @@ void SingleParticleWorkspace::render(
 	// SINGLE_PARTICLE anchor workspace becomes active.
 	// ---------------------------------------------------------
 	if (layer1) {
-		configureWorkspaceGrid(services);
-		renderer.displayGrid();
+		renderer.displayWorkspaceGrid3D();
 
 		return;
 	}
@@ -765,6 +764,11 @@ void SingleParticleWorkspace::syncParticleRendering(WorkspaceServices& services)
 
 void SingleParticleWorkspace::updateCameraIntent(WorkspaceServices& services) const {
 	if (!services.camera || !services.arbiter) return;
+	// Layer 1 still displays the whole grid. Close-up cameras belong to the model editor.
+	if (services.arbiter->isDomainSelection()) {
+		services.camera->setBehaviorMode(CameraProcessor::CAM_STANDARD_3D_ORBIT);
+		return;
+	}
 	if (services.arbiter->isActiveWorkspace()) {
 		if (m_subLayer == SubLayer::VolumeRender)
 			services.camera->setBehaviorMode(CameraProcessor::CAM_SINGLE_PARTICLE_VOLUME);
@@ -779,52 +783,6 @@ void SingleParticleWorkspace::updateCameraIntent(WorkspaceServices& services) co
 	else {
 		services.camera->setBehaviorMode(CameraProcessor::CAM_SINGLE_PARTICLE_ORBIT_CLOSE);
 	}
-}
-
-void SingleParticleWorkspace::configureWorkspaceGrid(WorkspaceServices& services) const {
-	if (!services.renderer) return;
-
-	EuclidRenderer& renderer = *services.renderer;
-
-	// ---------------------------------------------------------
-	// GOLD Ver004 GRID_3D workspace domain.
-	//
-	// GOLD sourced this from the shared 64^3 ParticleSystem:
-	//
-	//     simulation box = 4.0
-	//     grid           = 64 x 64 x 64
-	//     origin         = (-2, -2, -2)
-	//     cell size      = 4 / 64 = 0.0625
-	//
-	// The refactored cartridge declares the same generic
-	// spatial presentation directly to EuclidRenderer.
-	// ---------------------------------------------------------
-	const int gridDim = renderer.getGridDimSize();
-	const float boxSize = static_cast<float>(renderer.getSimBoxSize());
-
-	if (gridDim <= 0 || boxSize <= 0.0f) return;
-
-	const float halfBox = boxSize * 0.5f;
-
-	const float cellSize =
-		boxSize / static_cast<float>(gridDim);
-
-	renderer.setGrid(
-		ivec3(gridDim, gridDim, gridDim),
-		vec3(-halfBox, -halfBox, -halfBox),
-		vec3(cellSize, cellSize, cellSize)
-	);
-
-	renderer.setGridMode3D();
-	renderer.setGridStyle(renderer.getGridMajorEvery(), false);
-
-	renderer.setWorkspaceGridVisibility(
-		true,	// boundary
-		true,	// major grid
-		false,	// minor grid
-		true	// axes
-	);
-
 }
 
 void SingleParticleWorkspace::resetRuntimeTraversal() {
