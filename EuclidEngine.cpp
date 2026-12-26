@@ -19,6 +19,8 @@
 #include "kernel.h"
 #include "EuclidEngine.h"
 #include "PngImage.h"
+#include "ObjMtlImporter.h"
+#include <algorithm>
 
 using namespace std;
 using namespace glm;
@@ -964,8 +966,40 @@ void EuclidEngine::openStaticParticleLoadPanel(StaticAssetJobKind kind) {
 	if (isAnyHostModalActive() ||
 		m_staticAssetFutureActive) return;
 
-	m_staticAssetCatalog =
-		vitru::enumerateStaticParticleAssets(m_inputsRoot, m_outputRoot / "STATIC_PARTICLES");
+	if (kind == StaticAssetJobKind::SubLinkMesh) {
+		// Direct OBJ picker: include standalone models and exported static-particle geometry.
+		// Never offer the transient SINGLE_PARTICLE_DATA/p0.obj as an attachment.
+		m_staticAssetCatalog.clear();
+		const auto scan = [&](const fs::path& root, const char* source) {
+			std::error_code ec;
+			fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
+			for (; !ec && it != end; it.increment(ec)) {
+				std::error_code fileError;
+				if (!it->is_regular_file(fileError)) continue;
+				std::string ext = it->path().extension().string();
+				std::transform(ext.begin(), ext.end(), ext.begin(),
+					[](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+				if (ext != ".obj") continue;
+				vitru::StaticAssetCatalogEntry entry;
+				entry.displayName = it->path().stem().string();
+				entry.source = source;
+				entry.manifestPath = it->path(); // source path for this detached OBJ job
+				entry.valid = true;
+				entry.validationMessage = "OBJ";
+				m_staticAssetCatalog.push_back(std::move(entry));
+			}
+		};
+		scan(m_inputsRoot, "INPUT");
+		scan(m_outputRoot, "OUTPUT");
+		std::sort(m_staticAssetCatalog.begin(), m_staticAssetCatalog.end(),
+			[](const auto& a, const auto& b) {
+				return a.displayName == b.displayName ? a.manifestPath < b.manifestPath : a.displayName < b.displayName;
+			});
+	}
+	else {
+		m_staticAssetCatalog =
+			vitru::enumerateStaticParticleAssets(m_inputsRoot, m_outputRoot / "STATIC_PARTICLES");
+	}
 
 	vector<vitru::StaticAssetCatalogEntry> valid;
 
@@ -978,8 +1012,9 @@ void EuclidEngine::openStaticParticleLoadPanel(StaticAssetJobKind kind) {
 	m_staticAssetPanel.mode = ViewPort::ObjExportPanelMode::SELECT;
 
 	const bool reference = kind == StaticAssetJobKind::Reference;
-	m_staticAssetPanel.titleText = reference
-		? "VITRUGEN REFERENCE MODEL LOAD" : "VITRUGEN STATIC PARTICLE LOAD";
+	m_staticAssetPanel.titleText = kind == StaticAssetJobKind::SubLinkMesh
+		? "VITRUGEN SUB-LINK OBJ LOAD" :
+		reference ? "VITRUGEN REFERENCE MODEL LOAD" : "VITRUGEN STATIC PARTICLE LOAD";
 
 	m_staticAssetPanel.selectedIndex = 0;
 
@@ -1067,7 +1102,8 @@ void EuclidEngine::beginStaticParticleAssetJob() {
 			return;
 		}
 	}
-	else if (kind == StaticAssetJobKind::Load || kind == StaticAssetJobKind::Reference) {
+	else if (kind == StaticAssetJobKind::Load || kind == StaticAssetJobKind::Reference ||
+		kind == StaticAssetJobKind::SubLinkMesh) {
 		if (m_staticAssetCatalog.empty() || m_staticAssetPanel.selectedIndex < 0 ||
 			m_staticAssetPanel.selectedIndex >= static_cast<int>(m_staticAssetCatalog.size())) return;
 		manifest = m_staticAssetCatalog[static_cast<size_t>(m_staticAssetPanel.selectedIndex)].manifestPath;
@@ -1078,11 +1114,11 @@ void EuclidEngine::beginStaticParticleAssetJob() {
 	m_staticAssetPanel.progressPercent = 10;
 	m_staticAssetPanel.spinnerFrame = 0;
 	m_staticAssetPanel.statusText = kind == StaticAssetJobKind::Save
-		? "validating mesh" : "reading VSPA";
+		? "validating mesh" : kind == StaticAssetJobKind::SubLinkMesh ? "reading OBJ/MTL" : "reading VSPA";
 	m_staticAssetPanel.logLines.clear();
 	m_staticAssetPanel.logLines.push_back(kind == StaticAssetJobKind::Save
 		? "[VSPA] validating mesh and material resources"
-		: "[VSPA] reading selected manifest");
+		: kind == StaticAssetJobKind::SubLinkMesh ? "[OBJ] reading selected attachment" : "[VSPA] reading selected manifest");
 	const fs::path outputRoot = m_outputRoot;
 	const fs::path workspace = m_workspaceObj;
 	const std::string name = m_pendingStaticAssetName;
@@ -1105,6 +1141,37 @@ void EuclidEngine::beginStaticParticleAssetJob() {
 			}
 			else if (kind == StaticAssetJobKind::Reference) {
 				result.success = vitru::readStaticParticleSource(manifest, result.asset, result.report);
+			}
+			else if (kind == StaticAssetJobKind::SubLinkMesh) {
+				// VitruGen bundles organize OBJ, MTL and textures under sibling folders.
+				fs::path root = manifest.parent_path();
+				if (root.filename() == "geometry") root = root.parent_path();
+				vitru::ObjImportReport imported;
+				result.report.phase = "loading OBJ/MTL";
+				result.success = vitru::importObjStaticParticle(manifest, root, result.asset, imported);
+				result.report.warnings = std::move(imported.warnings);
+				result.report.errors = std::move(imported.errors);
+				if (result.success) {
+					// OBJ import resolves MTL paths; decode PNGs on the same CPU worker.
+					for (auto& texture : result.asset.textures) {
+						if (texture.type != vitru::TextureType::Texture2D || !texture.valid) continue;
+						vitru::ImageRGBA8 image;
+						std::string error;
+						if (!vitru::loadPngImage(texture.sourcePath, image, &error, true)) {
+							texture.valid = false;
+							texture.loaded = false;
+							result.report.warnings.push_back("Texture fallback active: " + error);
+							continue;
+						}
+						texture.width = image.width;
+						texture.height = image.height;
+						texture.channels = 4u;
+						texture.pixels = std::move(image.pixels);
+						texture.loaded = true;
+					}
+					result.asset.refreshDerivedData();
+					result.success = result.asset.validate(&result.report.errors);
+				}
 			}
 			else {
 				result.success = vitru::loadStaticParticleBundle(
@@ -1171,6 +1238,16 @@ void EuclidEngine::advanceStaticParticleAssetJob() {
 
 	// Reference uploads run on the GL thread. Never fall through to installing
 	// the active particle, restoring its volume or refreshing the workspace OBJ.
+	if (m_staticAssetJobKind == StaticAssetJobKind::SubLinkMesh) {
+		if (!m_tesseract.finishSubLinkMeshPick(result.asset)) {
+			m_staticAssetPanel.mode = ViewPort::ObjExportPanelMode::FAILED;
+			m_staticAssetPanel.statusText = "Attachment mesh unavailable";
+			m_staticAssetPanel.logLines.push_back("[ERROR] Cannot display this OBJ. Q: Return to list");
+			return;
+		}
+		closeStaticParticleAssetPanel();
+		return;
+	}
 	if (m_staticAssetJobKind == StaticAssetJobKind::Reference) {
 		if (!m_tesseract.finishReferencePick(&result.asset)) {
 			m_staticAssetPanel.mode = ViewPort::ObjExportPanelMode::FAILED;
@@ -1350,7 +1427,8 @@ bool EuclidEngine::handleStaticParticleAssetModalKeyboard(const KeyboardInput::K
 	if (m_staticAssetPanel.mode == Mode::WORKING) return true;
 
 	// A failed reference can be reselected without losing the current comparison.
-	if (m_staticAssetJobKind == StaticAssetJobKind::Reference && m_staticAssetPanel.mode == Mode::FAILED) {
+	if ((m_staticAssetJobKind == StaticAssetJobKind::Reference || m_staticAssetJobKind == StaticAssetJobKind::SubLinkMesh) &&
+		m_staticAssetPanel.mode == Mode::FAILED) {
 		if (event.signal == KeyboardInput::KEY_E || event.signal == KeyboardInput::KEY_ENTER ||
 			event.signal == KeyboardInput::KEY_Q || event.signal == KeyboardInput::KEY_ESCAPE) {
 			m_staticAssetPanel.mode = Mode::SELECT;
@@ -1647,6 +1725,7 @@ void EuclidEngine::consumeWorkspaceHostRequest() {
 	switch (m_tesseract.takeSingleParticleHostRequest()) {
 	case Request::LoadStaticParticle: openStaticParticleLoadPanel(); break;
 	case Request::LoadReference: openStaticParticleLoadPanel(StaticAssetJobKind::Reference); break;
+	case Request::LoadSubLinkMesh: openStaticParticleLoadPanel(StaticAssetJobKind::SubLinkMesh); break;
 	case Request::SaveStaticParticle: openStaticParticleSaveConfirm(""); break;
 	case Request::SaveStaticParticleAs: openStaticParticleSaveAsPanel(); break;
 	case Request::ExportObj: exportCurrentMeshOBJ(); break;

@@ -1211,10 +1211,15 @@ void ViewPort::drawSubLayerPresentation(const WorkspacePresentation& presentatio
 
 	if (explicitLayout == SubLayout::SubLinkPreview) {
 		// The shared node-track above supplies the mesh-assembly-style rail.
-		// Use a compact vertical rhythm for this six-row, three-section panel.
+		// Keep all node panels above the footer, including Node_2's seventh row.
 		const float top = y0 + 190.0f;
 		const float footer = y1 - (panelHeight >= 760.0f ? 92.0f : 53.0f);
-		const float step = std::clamp((footer - top - 16.0f) / 11.0f, 0.0f, 40.0f);
+		float units = 0.0f;
+		for (const auto& section : presentation.sections)
+			units += 1.0f + static_cast<float>(section.rows.size());
+		if (!presentation.sections.empty())
+			units += 0.75f * static_cast<float>(presentation.sections.size() - 1);
+		const float step = std::clamp((footer - top - 16.0f) / (std::max)(11.0f, units), 0.0f, 40.0f);
 		float y = top;
 		drawDivider(y);
 		for (size_t i = 0; i < presentation.sections.size(); ++i) {

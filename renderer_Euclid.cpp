@@ -2344,7 +2344,10 @@ void EuclidRenderer::displayParticleWorkspace(
     bool wireframe,
     bool showCollisionProxy,
     bool showRenderCage,
-    const float3* jointOffset) {
+    const float3* jointOffset,
+    const float3* meshOffset,
+    const SubLinkMeshPreview* attachments,
+    size_t attachmentCount) {
 
     if (!m_psystem) return;
 
@@ -2494,6 +2497,26 @@ void EuclidRenderer::displayParticleWorkspace(
             drawParticleRenderCage(p);
         }
 
+        // Each attachment is a separate render resource; the particle still has one collision sphere.
+        for (size_t i = 0; attachments && i < attachmentCount; ++i) {
+            const auto& attachment = attachments[i];
+            const auto* mesh = attachment.mesh;
+            if (!mesh || mesh->maxExtent <= 0.0f || p.radius <= 0.0f) continue;
+            const vec3 center(p.position.x + attachment.jointOffset.x + attachment.meshOffset.x,
+                p.position.y + attachment.jointOffset.y + attachment.meshOffset.y,
+                p.position.z + attachment.jointOffset.z + attachment.meshOffset.z);
+            // Match the base renderer's DEFAULT import fit, then apply authored uniform scale.
+            const float scale = std::min(1.0f, 2.0f * p.radius / mesh->maxExtent) * attachment.scale;
+            glPushMatrix();
+            glTranslatef(center.x, center.y, center.z);
+            // Intrinsic authoring convention matches rotateLocalVectorXYZ: pitch, yaw, roll.
+            glRotatef(attachment.rotationDeg.z, 0, 0, 1);
+            glRotatef(attachment.rotationDeg.y, 0, 1, 0);
+            glRotatef(attachment.rotationDeg.x, 1, 0, 0);
+            drawMesh(*mesh, vec3(0.0f), scale, mesh->center, make_float4(1, 1, 1, 1), false, wireframe);
+            glPopMatrix();
+        }
+
         if (jointOffset) {
             // This is a particle-local editing guide, not an additional collider.
             // The existing model-view/projection matrices track the orbit camera.
@@ -2520,6 +2543,20 @@ void EuclidRenderer::displayParticleWorkspace(
             glBegin(GL_POINTS);
             glVertex3f(joint.x, joint.y, joint.z);
             glEnd();
+            if (meshOffset) {
+                const float3 center = make_float3(joint.x + meshOffset->x,
+                    joint.y + meshOffset->y, joint.z + meshOffset->z);
+                glColor3f(0.0f, 1.0f, 0.0f);
+                glBegin(GL_LINES);
+                glVertex3f(joint.x, joint.y, joint.z);
+                glVertex3f(center.x, center.y, center.z);
+                glEnd();
+                // When offsets are zero the smaller green dot shows inside the yellow pivot.
+                glPointSize(3.0f);
+                glBegin(GL_POINTS);
+                glVertex3f(center.x, center.y, center.z);
+                glEnd();
+            }
             glPopAttrib();
         }
     }

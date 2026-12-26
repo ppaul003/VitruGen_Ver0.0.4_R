@@ -104,6 +104,10 @@ public:
 		return m_activeWorkspace == &m_singleParticleWorkspace &&
 			m_singleParticleWorkspace.finishReferencePick(asset);
 	}
+	bool finishSubLinkMeshPick(const vitru::StaticParticleAsset& asset) {
+		return m_activeWorkspace == &m_singleParticleWorkspace &&
+			m_singleParticleWorkspace.finishSubLinkMeshPick(asset);
+	}
 	bool singleParticleHasCommittedGeometry() const;
 	float singleParticleRadius() const;
 	void activateLoadedSingleParticleBase(bool editableVolumeRestored);

@@ -159,6 +159,14 @@ public:
 		glm::vec3 center{ 0.0f };
 	};
 
+	struct SubLinkMeshPreview {
+		const ParticleMesh* mesh = nullptr;
+		float3 jointOffset{ 0, 0, 0 };
+		float3 meshOffset{ 0, 0, 0 };
+		float3 rotationDeg{ 0, 0, 0 };
+		float scale = 1.0f;
+	};
+
 	bool uploadStaticMesh(const vitru::StaticParticleAsset& asset, ParticleMesh& mesh);
 	void displayVolumeReference(const ParticleMesh& mesh, float theta, float phi, float zs,
 		const glm::vec3& offset, const glm::vec3& railEnd, bool showRail);
@@ -262,7 +270,10 @@ public:
 		bool wireframe = false,
 		bool showCollisionProxy = false,
 		bool showRenderCage = false,
-		const float3* jointOffset = nullptr
+		const float3* jointOffset = nullptr,
+		const float3* meshOffset = nullptr,
+		const SubLinkMeshPreview* attachments = nullptr,
+		size_t attachmentCount = 0
 	);
 
 	// Displays the currently loaded StaticParticleAsset inside the

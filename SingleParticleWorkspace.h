@@ -24,7 +24,8 @@ public:
 		SaveStaticParticle,
 		SaveStaticParticleAs, 
 		ExportObj,
-		LoadReference
+		LoadReference,
+		LoadSubLinkMesh
 	};
 
 	enum class Layer1Item {
@@ -310,6 +311,7 @@ public:
 
 	bool referenceControlsActive() const;
 	bool finishReferencePick(const vitru::StaticParticleAsset* asset);
+	bool finishSubLinkMeshPick(const vitru::StaticParticleAsset& asset);
 	bool allowsInputRepeat(const WorkspaceInputEvent& input) const override;
 
 	bool initialized() const { return m_initialized; }
@@ -688,6 +690,13 @@ private:
 		bool enabled = false;
 		float3 jointOffset{ 0.0f, 0.0f, 0.0f };
 		SubLinkJointType jointType = SubLinkJointType::Revolute;
+		// Rest pose, relative to the joint pivot; not a new physics body.
+		float3 meshOffset{ 0.0f, 0.0f, 0.0f };
+		std::shared_ptr<const ReferenceModel> attachmentMesh;
+		float meshScale = 1.0f;
+		float3 meshRotationDeg{ 0.0f, 0.0f, 0.0f }; // pitch, yaw, roll
+		int rotationIncrementIndex = 0;
+		ObjectRotationMode meshRotationAxis = ObjectRotationMode::Pitch;
 	};
 	static constexpr float kSubLinkOffsetStep = 0.001f;
 	std::array<SubLinkSlot, kSubLinkSlotCount> m_subLinkSlots{{ SubLinkSlot{ true }, {}, {}, {} }};

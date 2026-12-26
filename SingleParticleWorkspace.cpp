@@ -54,6 +54,8 @@ namespace {
 	}
 
 	struct InjectionDirection { int x; int y; int z; };
+	constexpr int kSubLinkRotationSteps[] = { 1, 20, 45, 90, 180 };
+	constexpr int kSubLinkRotationStepCount = 5;
 	constexpr InjectionDirection kInjectionDirections[] = {
 		{ 0, 0, 0 },
 		{ 1, 0, 0 }, { 0, 1, 0 }, { -1, 0, 0 },
@@ -106,7 +108,15 @@ namespace {
 		MenuEditSubLink,
 		MenuSubLinkJointTypeBase = 290, // 290..292: REVOLUTE, SLIDE, NONE
 		MenuSubLinkConfigureMesh = 293,
-		MenuSubLinkPreview
+		MenuSubLinkPreview,
+		MenuSubLinkScaleWhole,
+		MenuSubLinkResetScale,
+		MenuSubLinkPitch,
+		MenuSubLinkYaw,
+		MenuSubLinkRoll,
+		MenuSubLinkResetRotation,
+		MenuSubLinkConfigureJoint,
+		MenuSubLinkJointOffset
 	};
 }
 
@@ -156,6 +166,19 @@ bool SingleParticleWorkspace::finishReferencePick(const vitru::StaticParticleAss
 	model->name = asset->name;
 	m_candidate.model = std::move(model);
 	m_compareStage = CompareStage::Preview;
+	return true;
+}
+
+bool SingleParticleWorkspace::finishSubLinkMeshPick(const vitru::StaticParticleAsset& asset) {
+	if (m_subLayer != SubLayer::SubLinkEdit || m_subLinkNode != SubLinkNode::MeshAttachment)
+		return false;
+	auto& slot = m_subLinkSlots[m_selectedSubLink];
+	if (!slot.enabled || !m_renderer) return false;
+	auto model = std::make_shared<ReferenceModel>();
+	// Only replace the selected attachment after a successful GL upload.
+	if (!m_renderer->uploadStaticMesh(asset, model->mesh)) return false;
+	model->name = asset.name;
+	slot.attachmentMesh = std::move(model);
 	return true;
 }
 
@@ -264,6 +287,7 @@ SingleParticleWorkspace::~SingleParticleWorkspace() {
 
 void SingleParticleWorkspace::shutdown() {
 	resetComparison();
+	resetSubLinkSlots(); // release attachment GL resources before context shutdown
 	releaseCadResources();
 	m_particleSystem.reset();
 	m_singleParticleSystem = nullptr;
@@ -460,6 +484,22 @@ void SingleParticleWorkspace::render(
 		(m_subLayer == SubLayer::Reference || m_subLayer == SubLayer::ShapeEdit ||
 		 m_subLayer == SubLayer::SubLinkEdit));
 
+	// Draw enabled attachment meshes together in the authoring branch.
+	std::array<EuclidRenderer::SubLinkMeshPreview, kSubLinkSlotCount> attachments{};
+	size_t attachmentCount = 0;
+	const bool subLinkEditing = m_subLayer == SubLayer::SubLinkEdit;
+	const auto& selectedSlot = m_subLinkSlots[m_selectedSubLink];
+	if (subLinkEditing) {
+		for (const auto& slot : m_subLinkSlots) {
+			if (!slot.enabled || !slot.attachmentMesh) continue;
+			attachments[attachmentCount++] = { &slot.attachmentMesh->mesh,
+				slot.jointOffset, slot.meshOffset, slot.meshRotationDeg, slot.meshScale };
+		}
+	}
+	const bool showJoint = subLinkEditing && selectedSlot.enabled &&
+		(m_subLinkNode == SubLinkNode::JointOffset || m_subLinkNode == SubLinkNode::MeshAttachment);
+	const bool showMeshCenter = showJoint && m_subLinkNode == SubLinkNode::MeshAttachment;
+
 	renderer.displayParticleWorkspace(
 		frame.thetaRad,
 		frame.phiRad,
@@ -475,10 +515,9 @@ void SingleParticleWorkspace::render(
 		wireframe,
 		showCollision,
 		showCage,
-		m_subLayer == SubLayer::SubLinkEdit &&
-			m_subLinkNode == SubLinkNode::JointOffset &&
-			m_subLinkSlots[m_selectedSubLink].enabled
-			? &m_subLinkSlots[m_selectedSubLink].jointOffset : nullptr);
+		showJoint ? &selectedSlot.jointOffset : nullptr,
+		showMeshCenter ? &selectedSlot.meshOffset : nullptr,
+		attachments.data(), attachmentCount);
 }
 
 bool SingleParticleWorkspace::handleInput(
@@ -698,6 +737,28 @@ bool SingleParticleWorkspace::handleLayer3Input(
 		return true;
 	}
 
+	if (m_subLayer == SubLayer::SubLinkEdit &&
+		m_subLinkNode == SubLinkNode::MeshAttachment && !m_subLayerPanelOpen) {
+		auto& slot = m_subLinkSlots[m_selectedSubLink];
+		if (!slot.enabled) return false;
+		using Action = WorkspaceInputAction;
+		switch (input.action) {
+		case Action::Previous:
+		case Action::Next:
+			slot.meshScale = (std::max)(0.10f, slot.meshScale +
+				(input.action == Action::Previous ? 0.05f : -0.05f));
+			return true;
+		case Action::Decrease:
+		case Action::Increase: {
+			float& angle = slot.meshRotationAxis == ObjectRotationMode::Yaw ? slot.meshRotationDeg.y :
+				slot.meshRotationAxis == ObjectRotationMode::Roll ? slot.meshRotationDeg.z : slot.meshRotationDeg.x;
+			angle = std::fmod(angle + kSubLinkRotationSteps[slot.rotationIncrementIndex] *
+				(input.action == Action::Decrease ? -1.0f : 1.0f), 360.0f);
+			return true;
+		}
+		default: break;
+		}
+	}
 	if (handleVolumeDirectInput(input)) return true;
 
 	return false;
@@ -909,7 +970,8 @@ void SingleParticleWorkspace::backOneLayer(WorkspaceServices& services) {
 		m_activePanelItem = 0;
 	}
 	else if (m_subLayer == SubLayer::SubLinkEdit && m_subLinkNode != SubLinkNode::Preview) {
-		m_subLinkNode = SubLinkNode::Preview;
+		m_subLinkNode = m_subLinkNode == SubLinkNode::MeshAttachment
+			? SubLinkNode::JointOffset : SubLinkNode::Preview;
 		m_subLayerPanelOpen = true;
 		m_activePanelItem = 0;
 	}
@@ -1046,7 +1108,7 @@ void SingleParticleWorkspace::toggleSubLayerPanel() {
 int SingleParticleWorkspace::activePanelItemCount() const {
 	if (m_subLayer == SubLayer::Reference) return 4;
 	if (m_subLayer == SubLayer::ShapeEdit) return 7;
-	if (m_subLayer == SubLayer::SubLinkEdit) return 6;
+	if (m_subLayer == SubLayer::SubLinkEdit) return m_subLinkNode == SubLinkNode::MeshAttachment ? 7 : 6;
 	if (m_subLayer == SubLayer::MarchingCubes) return 5;
 	if (m_assemblyNode == AssemblyNode::Preview) return 5;
 	if (m_assemblyNode == AssemblyNode::ApplyToBase) return 3;
@@ -1093,19 +1155,27 @@ void SingleParticleWorkspace::adjustSubLayerPanelItem(
 		if (m_subLinkNode == SubLinkNode::Preview && m_activePanelItem == 0) {
 			m_selectedSubLink = (m_selectedSubLink + step + kSubLinkSlotCount) % kSubLinkSlotCount;
 		}
-		else if (m_subLinkNode == SubLinkNode::JointOffset) {
+		else if (m_subLinkNode == SubLinkNode::JointOffset || m_subLinkNode == SubLinkNode::MeshAttachment) {
 			auto& slot = m_subLinkSlots[m_selectedSubLink];
 			if (!slot.enabled) return;
 			// Snap to the same precision presented in the three offset rows.
 			auto adjust = [&](float& value) {
 				value = std::round(value / kSubLinkOffsetStep + static_cast<float>(step)) * kSubLinkOffsetStep;
 			};
+			const bool mesh = m_subLinkNode == SubLinkNode::MeshAttachment;
+			auto& offset = mesh ? slot.meshOffset : slot.jointOffset;
 			switch (m_activePanelItem) {
-			case 0: adjust(slot.jointOffset.x); break;
-			case 1: adjust(slot.jointOffset.y); break;
-			case 2: adjust(slot.jointOffset.z); break;
-			case 3: slot.jointType = cycleEnum(slot.jointType,
-				static_cast<int>(SubLinkJointType::Count), direction); break;
+			case 0: adjust(offset.x); break;
+			case 1: adjust(offset.y); break;
+			case 2: adjust(offset.z); break;
+			case 3:
+				if (!mesh) slot.jointType = cycleEnum(slot.jointType,
+					static_cast<int>(SubLinkJointType::Count), direction);
+				break;
+			case 4:
+				if (mesh) slot.rotationIncrementIndex =
+					(slot.rotationIncrementIndex + step + kSubLinkRotationStepCount) % kSubLinkRotationStepCount;
+				break;
 			default: break;
 			}
 		}
@@ -1381,11 +1451,37 @@ void SingleParticleWorkspace::activateSubLinkPanelItem(int item, WorkspaceServic
 			if (slot.enabled) slot.jointType = cycleEnum(slot.jointType,
 				static_cast<int>(SubLinkJointType::Count), 1);
 			break;
-		case 4: // [6]: CONFIGURE MESH ATTACHMENT (Node_2 is next sprint).
-			std::printf("[SingleParticleWorkspace] SUB-LINK Node_2 reserved.\n");
+		case 4: // [6]: CONFIGURE MESH ATTACHMENT
+			if (slot.enabled) {
+				m_subLinkNode = SubLinkNode::MeshAttachment;
+				m_subLayerPanelOpen = true;
+				m_activePanelItem = 0;
+				updateCameraIntent(services);
+			}
 			break;
 		case 5: // [5]: PREVIEW SUB-LINK
 			m_subLinkNode = SubLinkNode::Preview;
+			m_subLayerPanelOpen = true;
+			m_activePanelItem = 0;
+			updateCameraIntent(services);
+			break;
+		default: break;
+		}
+		return;
+	}
+	if (m_subLinkNode == SubLinkNode::MeshAttachment) {
+		switch (item) {
+		case 3: // LOAD MESH
+			if (slot.enabled) m_pendingHostRequest = HostRequest::LoadSubLinkMesh;
+			break;
+		case 4:
+			slot.rotationIncrementIndex = (slot.rotationIncrementIndex + 1) % kSubLinkRotationStepCount;
+			break;
+		case 5:
+			std::printf("[SingleParticleWorkspace] SUB-LINK Node_3 reserved.\n");
+			break;
+		case 6:
+			m_subLinkNode = SubLinkNode::JointOffset;
 			m_subLayerPanelOpen = true;
 			m_activePanelItem = 0;
 			updateCameraIntent(services);
@@ -1730,6 +1826,25 @@ WorkspaceMenuPresentation SingleParticleWorkspace::buildMenu() const {
 			add("  Edit SUB-LINK", MenuSubLinkPreview);
 			return menu;
 		}
+		if (m_subLinkNode == SubLinkNode::MeshAttachment) {
+			add("- Sub-Layer 2: SUB-LINK Node 2", 0, false);
+			divider();
+			add("Edit Mesh Scale:", 0, false);
+			add("  Scale whole Object", MenuSubLinkScaleWhole);
+			add("  Reset Scale", MenuSubLinkResetScale);
+			divider();
+			add("Edit Mesh Rotation:", 0, false);
+			const auto axis = m_subLinkSlots[m_selectedSubLink].meshRotationAxis;
+			add(axis == ObjectRotationMode::Pitch ? "* Pitch" : "  Pitch", MenuSubLinkPitch);
+			add(axis == ObjectRotationMode::Yaw ? "* Yaw" : "  Yaw", MenuSubLinkYaw);
+			add(axis == ObjectRotationMode::Roll ? "* Roll" : "  Roll", MenuSubLinkRoll);
+			add("  Reset Rotation", MenuSubLinkResetRotation);
+			divider();
+			add("Next/Prev SUB-LINK Node:", 0, false);
+			add("  Configure Joint Node", MenuSubLinkConfigureJoint);
+			add("  Edit SUB-LINK Node Offset", MenuSubLinkJointOffset);
+			return menu;
+		}
 		add("- Sub-Layer 2: SUB-LINK Node 0", 0, false);
 		divider();
 		add("Select SUB-LINK:", 0, false);
@@ -1977,6 +2092,21 @@ bool SingleParticleWorkspace::handleMenuCommand(
 	else if (m_subLayer == SubLayer::SubLinkEdit && m_subLinkNode == SubLinkNode::JointOffset && command == MenuSubLinkPreview) {
 		activateSubLinkPanelItem(5, services);
 	}
+	else if (m_subLayer == SubLayer::SubLinkEdit && m_subLinkNode == SubLinkNode::MeshAttachment &&
+		command >= MenuSubLinkScaleWhole && command <= MenuSubLinkJointOffset) {
+		auto& slot = m_subLinkSlots[m_selectedSubLink];
+		switch (command) {
+		case MenuSubLinkScaleWhole: break; // W/S always edits uniform scale in Node_2.
+		case MenuSubLinkResetScale: slot.meshScale = 1.0f; break;
+		case MenuSubLinkPitch: slot.meshRotationAxis = ObjectRotationMode::Pitch; break;
+		case MenuSubLinkYaw: slot.meshRotationAxis = ObjectRotationMode::Yaw; break;
+		case MenuSubLinkRoll: slot.meshRotationAxis = ObjectRotationMode::Roll; break;
+		case MenuSubLinkResetRotation: slot.meshRotationDeg = make_float3(0, 0, 0); break;
+		case MenuSubLinkConfigureJoint: activateSubLinkPanelItem(5, services); break;
+		case MenuSubLinkJointOffset: activateSubLinkPanelItem(6, services); break;
+		default: break;
+		}
+	}
 	else if (command == MenuToVolume &&
 		(m_subLayer == SubLayer::ShapeEdit || m_subLayer == SubLayer::MarchingCubes)) {
 		if (m_subLayer == SubLayer::MarchingCubes)
@@ -2222,15 +2352,17 @@ WorkspacePresentation SingleParticleWorkspace::buildLayer3Presentation() const {
 		p.nodeTrack.activeNode = static_cast<int>(m_subLinkNode);
 		p.nodeTrack.nodeCount = static_cast<int>(SubLinkNode::Count);
 		const bool jointOffset = m_subLinkNode == SubLinkNode::JointOffset;
-		p.nodeTrack.activeNodeLabel = jointOffset
-			? "Node_1: Joint Node Offset" : "Node_0: Preview SUB-LINK";
+		const bool meshAttachment = m_subLinkNode == SubLinkNode::MeshAttachment;
+		p.nodeTrack.activeNodeLabel = meshAttachment ? "Node_2: Mesh Attachment" :
+			jointOffset ? "Node_1: Joint Node Offset" : "Node_0: Preview SUB-LINK";
 		appendSubLinkPanel(p);
 		p.statusLine = p.nodeTrack.activeNodeLabel;
 		p.footerLine1 = m_subLayerPanelOpen
-			? (jointOffset ? "W/S: Select    A/D: Change value    E: Activate    TAB: Hide"
+			? (jointOffset || meshAttachment ? "W/S: Select    A/D: Change value    E: Activate    TAB: Hide"
 				: "W/S: Select    A/D: Select link    E: Activate    TAB: Hide")
-			: "TAB: Show panel    RMB: Menu";
-		p.footerLine2 = jointOffset ? "Q: Preview SUB-LINK" : "Q: Render setup";
+			: (meshAttachment ? "W/S: Scale    A/D: Rotate    TAB: Panel    RMB: Menu" : "TAB: Show panel    RMB: Menu");
+		p.footerLine2 = meshAttachment ? "Q: Joint Node Offset" :
+			jointOffset ? "Q: Preview SUB-LINK" : "Q: Render setup";
 	}
 	else if (m_subLayer == SubLayer::MarchingCubes) {
 		// Keep semantic contents alive while the panel slides out.
@@ -2446,6 +2578,36 @@ void SingleParticleWorkspace::appendSubLinkPanel(WorkspacePresentation& p) const
 		// Keep the requested visual ordering and row labels.
 		navigation.rows.push_back(makeRow("[6]: CONFIGURE MESH ATTACHMENT", "", m_activePanelItem == 4));
 		navigation.rows.push_back(makeRow("[5]: PREVIEW SUB-LINK", "", m_activePanelItem == 5));
+		p.sections.push_back(navigation);
+		return;
+	}
+
+	if (m_subLinkNode == SubLinkNode::MeshAttachment) {
+		const auto& slot = m_subLinkSlots[m_selectedSubLink];
+		const auto formatOffset = [](float value) {
+			char text[32];
+			std::snprintf(text, sizeof(text), "%.3f", value);
+			return std::string(text);
+		};
+		WorkspacePanelSection mesh;
+		mesh.heading = "Mesh Offset:";
+		mesh.rows.push_back(makeRow("[1]: X OFFSET", formatOffset(slot.meshOffset.x), m_activePanelItem == 0));
+		mesh.rows.push_back(makeRow("[2]: Y OFFSET", formatOffset(slot.meshOffset.y), m_activePanelItem == 1));
+		mesh.rows.push_back(makeRow("[3]: Z OFFSET", formatOffset(slot.meshOffset.z), m_activePanelItem == 2));
+		std::string name = slot.attachmentMesh ? slot.attachmentMesh->name : "NONE";
+		if (name.size() > 29) name = name.substr(0, 26) + "...";
+		mesh.rows.push_back(makeRow("[4]: LOAD MESH { " + name + " }" +
+			(slot.attachmentMesh ? " [READY]" : " [---]"), "", m_activePanelItem == 3));
+		p.sections.push_back(mesh);
+		WorkspacePanelSection rotation;
+		rotation.heading = "Rotation Angle Increment:";
+		rotation.rows.push_back(makeRow("[5]: Deg",
+			std::to_string(kSubLinkRotationSteps[slot.rotationIncrementIndex]), m_activePanelItem == 4));
+		p.sections.push_back(rotation);
+		WorkspacePanelSection navigation;
+		navigation.heading = "Next/Prev Node:";
+		navigation.rows.push_back(makeRow("[6]: CONFIGURE JOINT NODE", "", m_activePanelItem == 5));
+		navigation.rows.push_back(makeRow("[7]: JOINT NODE OFFSET", "", m_activePanelItem == 6));
 		p.sections.push_back(navigation);
 		return;
 	}
@@ -2881,6 +3043,7 @@ const char* SingleParticleWorkspace::runtimeSubLayerName() const {
 		return "SUB_LAYER_2 MESH / VOLUME PREVIEW AND EDIT";
 
 	case SubLayer::SubLinkEdit:
+		if (m_subLinkNode == SubLinkNode::MeshAttachment) return "SUB_LAYER_2 SUB-LINK NODE_2 MESH ATTACHMENT";
 		return m_subLinkNode == SubLinkNode::JointOffset
 			? "SUB_LAYER_2 SUB-LINK NODE_1 JOINT OFFSET" : "SUB_LAYER_2 SUB-LINK NODE_0";
 
@@ -2971,6 +3134,15 @@ string SingleParticleWorkspace::buildRuntimeObjectLine() const {
 			std::snprintf(line, sizeof(line), "SUB-LINK: %s | JOINT: %s | OFFSET %.3f / %.3f / %.3f",
 				subLinkName(m_selectedSubLink), subLinkJointTypeName(slot.jointType),
 				slot.jointOffset.x, slot.jointOffset.y, slot.jointOffset.z);
+			return line;
+		}
+		if (m_subLinkNode == SubLinkNode::MeshAttachment) {
+			char line[256];
+			const char* axis = slot.meshRotationAxis == ObjectRotationMode::Yaw ? "YAW" :
+				slot.meshRotationAxis == ObjectRotationMode::Roll ? "ROLL" : "PITCH";
+			std::snprintf(line, sizeof(line), "SUB-LINK: %s | MESH: %.35s | SCALE %.2fx | P/Y/R %.0f / %.0f / %.0f | AXIS %s",
+				subLinkName(m_selectedSubLink), slot.attachmentMesh ? slot.attachmentMesh->name.c_str() : "NONE",
+				slot.meshScale, slot.meshRotationDeg.x, slot.meshRotationDeg.y, slot.meshRotationDeg.z, axis);
 			return line;
 		}
 		return std::string("OBJECT: SINGLE_PARTICLE | SUB-LINK: ") +
@@ -3129,9 +3301,16 @@ string SingleParticleWorkspace::buildRuntimeHelpLine() const {
 		if (m_subLinkNode == SubLinkNode::JointOffset) {
 			if (!m_subLayerPanelOpen)
 				return "TAB: Show joint offset panel    RMB: Menu    Q: Preview SUB-LINK";
-			if (m_activePanelItem == 4)
-				return "SUB-LINK NODE_2 RESERVED    W/S: Select    Q: Preview SUB-LINK";
 			return "W/S: Select    A/D: Change value    E: Activate    TAB: Hide    Q: Preview SUB-LINK";
+		}
+		if (m_subLinkNode == SubLinkNode::MeshAttachment) {
+			if (!m_subLayerPanelOpen)
+				return "W/S: Scale    A/D: Rotate    TAB: Show mesh panel    RMB: Menu    Q: Joint offset";
+			if (m_activePanelItem == 3)
+				return "E: Select OBJ mesh    W/S: Select    Q: Joint offset";
+			if (m_activePanelItem == 5)
+				return "SUB-LINK NODE_3 RESERVED    W/S: Select    Q: Joint offset";
+			return "W/S: Select    A/D: Change value    E: Activate    TAB: Hide    Q: Joint offset";
 		}
 		if (!m_subLayerPanelOpen)
 			return "TAB: Show sub-link panel    RMB: Menu    Q: Render setup";
