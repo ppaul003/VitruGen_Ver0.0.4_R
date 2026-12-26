@@ -55,6 +55,83 @@ MeshBounds calculateMeshBounds(const MeshGeometry& mesh) {
 	return result;
 }
 
+std::string subLinkSlotName(std::uint32_t slotIndex) {
+	return "LINK_0" + std::to_string(slotIndex);
+}
+
+const char* subLinkJointTypeName(SubLinkJointType type) {
+	switch (type) {
+	case SubLinkJointType::Revolute: return "REVOLUTE";
+	case SubLinkJointType::Slide: return "SLIDE";
+	case SubLinkJointType::None: return "NONE";
+	default: return "INVALID";
+	}
+}
+
+const char* subLinkEmitterTypeName(SubLinkEmitterType type) {
+	switch (type) {
+	case SubLinkEmitterType::None: return "NONE";
+	case SubLinkEmitterType::Spawn: return "SPAWN";
+	case SubLinkEmitterType::FX: return "FX";
+	case SubLinkEmitterType::Thruster: return "THRUSTER";
+	default: return "INVALID";
+	}
+}
+
+bool StaticParticleAsset::validateSubLinks(std::vector<std::string>* errors, bool requirePayload) const {
+	bool ok = true;
+	auto reject = [&](const std::string& message) { ok = false; addError(errors, message); };
+	std::array<bool, kSubLinkSlotCount> occupied{};
+	if (subLinks.size() > kSubLinkSlotCount) reject("Static particle permits at most four sub-links.");
+	if ((schemaVersion == kStaticParticleSchemaVersion || !subLinks.empty()) &&
+		(!finite(collision.radius) || collision.radius <= 0.0f))
+		reject("VSPA assembly requires one positive finite collision radius.");
+	for (const auto& link : subLinks) {
+		const std::string prefix = subLinkSlotName(link.slotIndex) + ": ";
+		if (link.slotIndex >= occupied.size()) reject(prefix + "slot is out of range.");
+		else if (occupied[link.slotIndex]) reject(prefix + "duplicate slot.");
+		else occupied[link.slotIndex] = true;
+		if (link.jointType < SubLinkJointType::Revolute || link.jointType >= SubLinkJointType::Count)
+			reject(prefix + "unknown joint type.");
+		if (!finite(link.jointOffset) || !finite(link.meshOffset) || !finite(link.meshRotationDegrees) ||
+			!finite(link.meshScale) || link.meshScale <= 0.0f)
+			reject(prefix + "attachment transform is invalid.");
+		for (const auto& axis : link.axisLimits) {
+			if (axis.minDeg < -180 || axis.minDeg > 0 || axis.maxDeg < 0 || axis.maxDeg > 180)
+				reject(prefix + "revolute bounds must contain zero and lie in [-180,180].");
+		}
+		if (!finite(link.slideMin) || !finite(link.slideMax) || link.slideMin > 0 || link.slideMax < 0)
+			reject(prefix + "slide bounds must be finite and contain zero.");
+		int spawn = 0, thruster = 0;
+		for (const auto& emitter : link.emitters) {
+			if (!emitter.enabled) continue;
+			if (emitter.type < SubLinkEmitterType::None || emitter.type >= SubLinkEmitterType::Count ||
+				!finite(emitter.offset) || emitter.pitchDeg < 0 || emitter.pitchDeg >= 360 ||
+				emitter.yawDeg < 0 || emitter.yawDeg >= 360)
+				reject(prefix + "emitter configuration is invalid.");
+			spawn += emitter.type == SubLinkEmitterType::Spawn;
+			thruster += emitter.type == SubLinkEmitterType::Thruster;
+		}
+		if (spawn > 1 || thruster > 1) reject(prefix + "only one SPAWN and one THRUSTER are allowed.");
+		if (!link.attachmentManifest.empty() && requirePayload && !link.attachment)
+			reject(prefix + "attachment payload is missing.");
+		if (link.attachment) {
+			// Check before recursion: child meshes cannot own assemblies or native SDFs.
+			if (!link.attachment->subLinks.empty() || link.attachment->schemaVersion != 1u ||
+				link.attachment->volumetricSource.available)
+				reject(prefix + "attachment must be plain render geometry, not another assembly or volume.");
+			else {
+				std::vector<std::string> attachmentErrors;
+				if (!link.attachment->validate(&attachmentErrors))
+					for (const auto& error : attachmentErrors) reject(prefix + error);
+				if (link.attachment->mesh.normals.size() != link.attachment->mesh.positions.size())
+					reject(prefix + "attachment needs one normal per render vertex.");
+			}
+		}
+	}
+	return ok;
+}
+
 bool StaticParticleAsset::validate(std::vector<std::string>* errors) const {
 	bool ok = true;
 	auto reject = [&](const std::string& message) { ok = false; addError(errors, message); };
@@ -179,7 +256,7 @@ bool StaticParticleAsset::validate(std::vector<std::string>* errors) const {
 		}
 	}
 
-	return ok;
+	return validateSubLinks(errors) && ok;
 }
 
 void StaticParticleAsset::refreshDerivedData() {

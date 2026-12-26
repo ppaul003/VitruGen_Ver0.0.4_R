@@ -235,6 +235,7 @@ void mergeManifestMetadata(const StaticParticleAsset& manifest, StaticParticleAs
 	imported.collision = manifest.collision;
 	imported.volumetricSource = manifest.volumetricSource;
 	imported.surfaceTargets = manifest.surfaceTargets;
+	imported.subLinks = manifest.subLinks;
 	SourceProvenance source = imported.source;
 	source.manifestFile = manifest.source.manifestFile;
 	source.assetRoot = manifest.source.assetRoot;
@@ -267,6 +268,85 @@ fs::path textureSourcePath(const TextureResource& texture, const fs::path& root)
 	const fs::path relative = root / fs::path(texture.relativePath);
 	if (fs::is_regular_file(relative, error)) return relative;
 	return {};
+}
+
+// Each attachment has its own namespace for geometry, material slots and
+// texture names. It is a render resource, not another catalogued static particle.
+bool writeAttachmentBundle(SubLinkDefinition& link, const fs::path& temporary,
+	StaticAssetOperationReport& report) {
+	if (!link.attachment) return link.attachmentManifest.empty();
+	StaticParticleAsset child = *link.attachment;
+	const fs::path relative = fs::path("attachments") / subLinkSlotName(link.slotIndex);
+	const fs::path folder = temporary / relative;
+	std::error_code ec;
+	for (const char* dir : { "geometry", "materials", "textures" }) {
+		fs::create_directories(folder / dir, ec);
+		if (ec) { report.errors.push_back("Cannot create attachment directory: " + folder.string()); return false; }
+	}
+	child.id = INVALID_ASSET_ID;
+	child.schemaVersion = 1;
+	child.subLinks.clear();
+	child.volumetricSource = {};
+	child.source.geometryFile = "geometry/mesh.obj";
+	child.source.materialFile = "materials/mesh.mtl";
+	// Keep material names unambiguous in OBJ/MTL (the importer also creates a default slot).
+	std::set<std::string> names{ "Default Material" };
+	for (std::size_t i = 0; i < child.materials.size(); ++i) {
+		auto& name = child.materials[i].name;
+		if (name.empty() || !names.insert(name).second) {
+			const std::string original = name.empty() ? "Material" : name;
+			name = "Slot_" + std::to_string(i) + "_" + sanitizeAssetName(original);
+			while (!names.insert(name).second) name += "_";
+		}
+	}
+	std::string writeError;
+	for (std::size_t i = 0; i < child.textures.size(); ++i) {
+		auto& texture = child.textures[i];
+		const fs::path source = textureSourcePath(texture, fs::path(child.source.assetRoot));
+		const fs::path target = folder / "textures" / ("texture_" + std::to_string(i) + ".png");
+		const bool hasPixels = texture.type == TextureType::Texture2D && texture.loaded &&
+			ImageRGBA8{ texture.width, texture.height, texture.pixels }.valid();
+		if (hasPixels) {
+			// CPU pixels have already been flipped for GL; flip back for a portable PNG.
+			ImageRGBA8 image{ texture.width, texture.height, texture.pixels };
+			const std::size_t stride = static_cast<std::size_t>(image.width) * 4u;
+			for (std::uint32_t y = 0; y < image.height / 2u; ++y) {
+				auto a = image.pixels.begin() + y * stride;
+				auto b = image.pixels.begin() + (image.height - 1u - y) * stride;
+				std::swap_ranges(a, a + stride, b);
+			}
+			if (!writePngImage(target, image, &writeError)) { report.errors.push_back(writeError); return false; }
+		}
+		else if (!source.empty() && lowerText(source.extension().string()) == ".png") {
+			fs::copy_file(source, target, fs::copy_options::overwrite_existing, ec);
+			if (ec) { report.errors.push_back("Attachment texture copy failed: " + source.string()); return false; }
+		}
+		else {
+			report.warnings.push_back(subLinkSlotName(link.slotIndex) + ": missing/unsupported texture replaced by white: " + texture.relativePath);
+			if (!writePngImage(target, makeSolidImage(4u, 4u, 255u, 255u, 255u), &writeError)) {
+				report.errors.push_back(writeError); return false;
+			}
+		}
+		texture.relativePath = (fs::path("textures") / target.filename()).generic_string();
+		report.filesWritten.push_back(target);
+	}
+	child.source.assetRoot = folder.string();
+	child.source.manifestFile = "attachment.vspa-part.json";
+	if (!writeStaticParticleObj(child, folder / child.source.geometryFile, "../materials/mesh.mtl", &writeError) ||
+		!writeStaticParticleMtl(child, folder / child.source.materialFile, &writeError)) {
+		report.errors.push_back(writeError); return false;
+	}
+	report.filesWritten.push_back(folder / child.source.geometryFile);
+	report.filesWritten.push_back(folder / child.source.materialFile);
+	const fs::path manifest = folder / child.source.manifestFile;
+	VspaSaveReport childReport;
+	if (!writeVspaManifest(manifest, child, childReport)) {
+		report.errors.insert(report.errors.end(), childReport.errors.begin(), childReport.errors.end());
+		return false;
+	}
+	report.filesWritten.push_back(manifest);
+	link.attachmentManifest = (relative / child.source.manifestFile).generic_string();
+	return true;
 }
 
 } // namespace
@@ -324,11 +404,37 @@ bool writeStaticParticleMtl(const StaticParticleAsset& asset, const fs::path& mt
 	return true;
 }
 
-bool readStaticParticleSource(const fs::path& manifestPath, StaticParticleAsset& output,
-	StaticAssetOperationReport& report) {
+static bool readStaticParticleSourceImpl(const fs::path& manifestPath, StaticParticleAsset& output,
+	StaticAssetOperationReport& report, bool attachmentOnly) {
 	report = StaticAssetOperationReport{}; report.phase = "reading VSPA"; report.manifestPath = manifestPath; report.assetRoot = manifestPath.parent_path();
 	StaticParticleAsset manifestAsset; VspaLoadReport manifestReport;
 	if (!loadVspaManifest(manifestPath, manifestAsset, manifestReport)) { report.errors = manifestReport.errors; report.warnings = manifestReport.warnings; return false; }
+	if (attachmentOnly) {
+		if (manifestAsset.schemaVersion != 1u || !manifestAsset.subLinks.empty() || manifestAsset.volumetricSource.available ||
+			manifestAsset.source.geometryFile != "geometry/mesh.obj" || manifestAsset.source.materialFile != "materials/mesh.mtl") {
+			report.errors.push_back("Attachment must contain canonical plain render geometry, not another assembly or native volume.");
+			return false;
+		}
+		// No external attachment geometry/texture paths or fuzzy fallback.
+		std::error_code ec;
+		const auto canonicalRoot = fs::weakly_canonical(report.assetRoot, ec);
+		const auto exactFile = [&](const fs::path& relative) {
+			if (relative.empty() || relative.has_root_path() || !fs::is_regular_file(report.assetRoot / relative, ec) || ec) return false;
+			const auto resolved = fs::weakly_canonical(report.assetRoot / relative, ec);
+			return !ec && resolved.lexically_relative(canonicalRoot) == relative;
+		};
+		if (ec || !exactFile("geometry/mesh.obj") || !exactFile("materials/mesh.mtl")) {
+			report.errors.push_back("Required attachment geometry or material is missing/unsafe.");
+			return false;
+		}
+		for (const auto& texture : manifestAsset.textures) {
+			const fs::path relative(texture.relativePath);
+			if (relative.parent_path() != fs::path("textures") || !exactFile(relative)) {
+				report.errors.push_back("Attachment texture is missing/unsafe: " + texture.relativePath);
+				return false;
+			}
+		}
+	}
 	report.warnings.insert(report.warnings.end(), manifestReport.warnings.begin(), manifestReport.warnings.end());
 	fs::path objPath = report.assetRoot / fs::path(manifestAsset.source.geometryFile);
 	std::error_code error;
@@ -347,6 +453,46 @@ bool readStaticParticleSource(const fs::path& manifestPath, StaticParticleAsset&
 		manifestAsset,
 		imported
 	);
+	if (attachmentOnly) {
+		// The private manifest is authoritative for material and texture IDs.
+		// OBJ/MTL import supplies geometry ranges; map them back by material name.
+		for (auto& range : imported.submeshes) {
+			if (range.materialIndex >= imported.materials.size()) return false;
+			const auto& name = imported.materials[range.materialIndex].name;
+			const auto it = std::find_if(manifestAsset.materials.begin(), manifestAsset.materials.end(),
+				[&](const MaterialSlot& slot) { return slot.name == name; });
+			if (it == manifestAsset.materials.end()) {
+				report.errors.push_back("Attachment mesh references an unknown manifest material: " + name);
+				return false;
+			}
+			range.materialIndex = static_cast<std::uint32_t>(it - manifestAsset.materials.begin());
+		}
+		imported.materials = manifestAsset.materials;
+		imported.textures = manifestAsset.textures;
+		// Preserve original range names rather than adding the OBJ object prefix on every save.
+		if (manifestAsset.submeshes.size() == imported.submeshes.size()) {
+			for (std::size_t i = 0; i < imported.submeshes.size(); ++i)
+				if (manifestAsset.submeshes[i].indexCount == imported.submeshes[i].indexCount &&
+					manifestAsset.submeshes[i].materialIndex == imported.submeshes[i].materialIndex)
+					imported.submeshes[i].name = manifestAsset.submeshes[i].name;
+		}
+	}
+	else {
+		for (auto& link : imported.subLinks) {
+			if (link.attachmentManifest.empty()) continue; // meshless joint
+			report.phase = "loading " + subLinkSlotName(link.slotIndex);
+			StaticParticleAsset child;
+			StaticAssetOperationReport childReport;
+			if (!readStaticParticleSourceImpl(report.assetRoot / link.attachmentManifest, child, childReport, true)) {
+				for (const auto& error : childReport.errors)
+					report.errors.push_back(subLinkSlotName(link.slotIndex) + ": " + error);
+				report.errors.push_back("Could not load attachment " + link.attachmentManifest);
+				return false;
+			}
+			report.warnings.insert(report.warnings.end(), childReport.warnings.begin(), childReport.warnings.end());
+			link.attachment = std::make_shared<const StaticParticleAsset>(std::move(child));
+		}
+	}
 
 	// ---------------------------------------------------------
 	// Load the optional native SP_MCAD scalar field.
@@ -387,7 +533,7 @@ bool readStaticParticleSource(const fs::path& manifestPath, StaticParticleAsset&
 	// Preserve unassigned local compatibility resources as forward-compatible
 	// metadata. This keeps alpha/camo/control masks and cubemap faces in VSPA
 	// without pretending the A0 renderer supports those roles.
-	{
+	if (!attachmentOnly) {
 		std::set<std::string> represented;
 		for (const TextureResource& texture : imported.textures) {
 			if (!texture.sourcePath.empty()) represented.insert(lowerText(fs::path(texture.sourcePath).filename().string()));
@@ -437,6 +583,11 @@ bool readStaticParticleSource(const fs::path& manifestPath, StaticParticleAsset&
 	return true;
 }
 
+bool readStaticParticleSource(const fs::path& manifestPath, StaticParticleAsset& output,
+	StaticAssetOperationReport& report) {
+	return readStaticParticleSourceImpl(manifestPath, output, report, false);
+}
+
 bool loadStaticParticleBundle(const fs::path& manifestPath, StaticParticleAsset& output,
 	StaticAssetOperationReport& report, ProjectAssetRepository* repository, const fs::path& workspaceObj) {
 	StaticParticleAsset imported;
@@ -457,6 +608,12 @@ bool saveStaticParticleBundle(const StaticParticleAsset& source, const fs::path&
 	const std::string& displayName, const fs::path& workspaceObj, StaticAssetOperationReport& report) {
 	report = StaticAssetOperationReport{}; report.phase = "validating mesh";
 	StaticParticleAsset asset = source; asset.name = displayName.empty() ? source.name : displayName;
+	if (!asset.subLinks.empty()) asset.schemaVersion = kStaticParticleSchemaVersion;
+	if (asset.schemaVersion < 1u || asset.schemaVersion > kStaticParticleSchemaVersion ||
+		!asset.validateSubLinks(&report.errors)) {
+		if (report.errors.empty()) report.errors.push_back("Unsupported VSPA save schema version.");
+		return false;
+	}
 	const std::string safeName = sanitizeAssetName(asset.name);
 	const fs::path staticRoot = outputRoot / "STATIC_PARTICLES";
 	const fs::path destination = staticRoot / safeName;
@@ -661,6 +818,17 @@ bool saveStaticParticleBundle(const StaticParticleAsset& source, const fs::path&
 		report.filesWritten.push_back(
 			volumePath
 		);
+	}
+
+	// Attachments are saved inside the parent's temporary bundle and validated
+	// on reopen before the entire parent directory is atomically replaced.
+	report.phase = "writing sub-link attachment bundles";
+	for (auto& link : asset.subLinks) {
+		if (!writeAttachmentBundle(link, temporary, report)) {
+			if (report.errors.empty()) report.errors.push_back("Could not write " + subLinkSlotName(link.slotIndex));
+			fs::remove_all(temporary, error);
+			return false;
+		}
 	}
 
 	report.phase =

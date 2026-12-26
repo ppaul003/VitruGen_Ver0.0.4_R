@@ -138,6 +138,7 @@ namespace {
 struct SingleParticleWorkspace::ReferenceModel {
 	EuclidRenderer::ParticleMesh mesh;
 	std::string name;
+	std::shared_ptr<const vitru::StaticParticleAsset> cpuAsset; // attachment geometry/materials for VSPA
 };
 
 void SingleParticleWorkspace::resetComparison() {
@@ -193,8 +194,100 @@ bool SingleParticleWorkspace::finishSubLinkMeshPick(const vitru::StaticParticleA
 	// Only replace the selected attachment after a successful GL upload.
 	if (!m_renderer->uploadStaticMesh(asset, model->mesh)) return false;
 	model->name = asset.name;
+	// Hold the canonical CPU mesh instead of trying to read GPU VBOs back on save.
+	auto cpu = std::make_shared<vitru::StaticParticleAsset>(asset);
+	cpu->id = vitru::INVALID_ASSET_ID;
+	cpu->schemaVersion = 1u;
+	cpu->subLinks.clear();
+	cpu->volumetricSource = {};
+	model->cpuAsset = std::move(cpu);
 	slot.attachmentMesh = std::move(model);
 	slot.jointCommitted = false;
+	return true;
+}
+
+bool SingleParticleWorkspace::captureSubLinkAssembly(vitru::StaticParticleAsset& asset) const {
+	// Do not turn an untouched legacy base into an assembly simply because the
+	// editor's first placeholder slot is enabled by default.
+	if (!m_subLinkAuthoringStarted) return true;
+	std::vector<vitru::SubLinkDefinition> links;
+	const auto vec = [](const float3& p) { return vitru::Vec3{ p.x, p.y, p.z }; };
+	for (int i = 0; i < kSubLinkSlotCount; ++i) {
+		const auto& slot = m_subLinkSlots[i];
+		if (!slot.enabled) continue;
+		vitru::SubLinkDefinition link;
+		link.slotIndex = static_cast<std::uint32_t>(i);
+		link.jointType = slot.jointType;
+		link.jointOffset = vec(slot.jointOffset);
+		link.meshOffset = vec(slot.meshOffset);
+		link.meshRotationDegrees = vec(slot.meshRotationDeg);
+		link.meshScale = slot.meshScale;
+		link.axisLimits = slot.axisLimits;
+		link.slideMin = slot.slideMin;
+		link.slideMax = slot.slideMax;
+		link.jointCommitted = slot.jointCommitted;
+		link.emitters = slot.emitters;
+		if (slot.attachmentMesh) {
+			if (!slot.attachmentMesh->cpuAsset) return false;
+			link.attachment = slot.attachmentMesh->cpuAsset;
+		}
+		links.push_back(std::move(link));
+	}
+	asset.subLinks = std::move(links);
+	asset.schemaVersion = vitru::kStaticParticleSchemaVersion;
+	asset.collision.radius = m_particleRadius;
+	asset.anchor.collision = asset.collision;
+	return asset.validateSubLinks();
+}
+
+bool SingleParticleWorkspace::restoreSubLinkAssembly(const vitru::StaticParticleAsset& asset) {
+	if (asset.schemaVersion == 1u && asset.subLinks.empty()) {
+		resetSubLinkSlots();
+		return true;
+	}
+	if (!asset.validateSubLinks() || !m_renderer || !std::isfinite(asset.collision.radius) ||
+		asset.collision.radius <= 0.0f) return false;
+	// Upload into temporary slots before replacing the editor's current links.
+	std::array<SubLinkSlot, kSubLinkSlotCount> restored{};
+	const auto vec = [](const vitru::Vec3& p) { return make_float3(p.x, p.y, p.z); };
+	for (const auto& link : asset.subLinks) {
+		auto& slot = restored[link.slotIndex];
+		slot.enabled = true;
+		slot.jointType = link.jointType;
+		slot.jointOffset = vec(link.jointOffset);
+		slot.meshOffset = vec(link.meshOffset);
+		slot.meshRotationDeg = vec(link.meshRotationDegrees);
+		slot.meshScale = link.meshScale;
+		slot.axisLimits = link.axisLimits;
+		slot.slideMin = link.slideMin;
+		slot.slideMax = link.slideMax;
+		slot.jointCommitted = link.jointCommitted;
+		slot.emitters = link.emitters;
+		if (link.attachment) {
+			auto model = std::make_shared<ReferenceModel>();
+			if (!m_renderer->uploadStaticMesh(*link.attachment, model->mesh)) return false;
+			model->name = link.attachment->name;
+			model->cpuAsset = link.attachment;
+			slot.attachmentMesh = std::move(model);
+		}
+	}
+	m_subLinkSlots = std::move(restored);
+	m_subLinkAuthoringStarted = true;
+	m_subLinkNode = SubLinkNode::Preview;
+	m_subLinkEmitterPanel = false;
+	m_subLinkLimitField = 0;
+	m_selectedSubLink = 0;
+	// Use the first enabled stable slot, including sparse assemblies.
+	for (int i = 0; i < kSubLinkSlotCount; ++i) if (m_subLinkSlots[i].enabled) {
+		m_selectedSubLink = i;
+		break;
+	}
+	// A single restored sphere remains authoritative for all attachment meshes.
+	m_particleRadius = asset.collision.radius;
+	if (m_anchorPlaced) {
+		placeAnchor();
+		if (m_services) syncParticleRendering(*m_services);
+	}
 	return true;
 }
 
@@ -505,7 +598,7 @@ void SingleParticleWorkspace::render(
 	size_t attachmentCount = 0;
 	const bool subLinkEditing = m_subLayer == SubLayer::SubLinkEdit;
 	const auto& selectedSlot = m_subLinkSlots[m_selectedSubLink];
-	if (subLinkEditing) {
+	if (subLinkEditing || (m_subLinkAuthoringStarted && useMesh)) {
 		for (const auto& slot : m_subLinkSlots) {
 			if (!slot.enabled || !slot.attachmentMesh) continue;
 			attachments[attachmentCount++] = { &slot.attachmentMesh->mesh,
@@ -1655,6 +1748,7 @@ void SingleParticleWorkspace::activateSubLinkNode3Item(int item, WorkspaceServic
 }
 
 void SingleParticleWorkspace::resetSubLinkSlots() {
+	m_subLinkAuthoringStarted = false;
 	m_subLinkNode = SubLinkNode::Preview;
 	m_selectedSubLink = 0;
 	m_subLinkEmitterPanel = false;
@@ -1664,6 +1758,7 @@ void SingleParticleWorkspace::resetSubLinkSlots() {
 }
 
 void SingleParticleWorkspace::enterSubLinkAuthoring(WorkspaceServices& services) {
+	m_subLinkAuthoringStarted = true;
 	m_subLinkEmitterPanel = false;
 	m_subLinkLimitField = 0;
 	m_subLayer = SubLayer::SubLinkEdit;

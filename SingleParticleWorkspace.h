@@ -9,6 +9,7 @@
 #include <vector_types.h>
 
 #include "IWorkspace.h"
+#include "StaticParticleAsset.h"
 
 class ParticleSystem;
 class MarchingCubes;
@@ -110,14 +111,8 @@ public:
 		Count
 	};
 
-	enum class SubLinkJointType {
-		Revolute = 0,
-		Slide,
-		None,
-		Count
-	};
-
-	enum class SubLinkEmitterType { None = 0, Spawn, FX, Thruster, Count };
+	using SubLinkJointType = vitru::SubLinkJointType;
+	using SubLinkEmitterType = vitru::SubLinkEmitterType;
 
 	enum class VolumePrimitive {
 		Base = 0,
@@ -343,6 +338,8 @@ public:
 	bool hasCommittedGeometry() const { return m_hasCommittedGeometry; }
 	float particleRadius() const { return m_particleRadius; }
 	void activateLoadedStaticParticleBase(bool editableVolumeRestored);
+	bool captureSubLinkAssembly(vitru::StaticParticleAsset& asset) const;
+	bool restoreSubLinkAssembly(const vitru::StaticParticleAsset& asset);
 
 	// State queries consumed by the migrated GOLD render pipeline.
 	const VolumeObjectState& getVolume0State() const { return m_volume0State; }
@@ -694,24 +691,15 @@ private:
 	int m_activePanelItem = 0;
 
 	// Sub-link editor state is independent of the mesh/volume assembly state.
-	static constexpr int kSubLinkSlotCount = 4;
+	static constexpr int kSubLinkSlotCount = static_cast<int>(vitru::kSubLinkSlotCount);
+	bool m_subLinkAuthoringStarted = false;
 	SubLinkNode m_subLinkNode = SubLinkNode::Preview;
 	int m_selectedSubLink = 0;
 	bool m_subLinkEmitterPanel = false;
 	int m_subLinkLimitField = 0; // Revolute: ENABLE/MIN/MAX. Slide: MIN/MAX.
-	static constexpr int kSubLinkEmitterCount = 4;
-	struct SubLinkAxisLimit {
-		bool enabled = false;
-		int minDeg = 0;
-		int maxDeg = 180;
-	};
-	struct SubLinkEmitter {
-		bool enabled = false;
-		SubLinkEmitterType type = SubLinkEmitterType::None;
-		float3 offset{ 0, 0, 0 }; // Rest mesh-local position, world units.
-		int pitchDeg = 0;
-		int yawDeg = 0;
-	};
+	static constexpr int kSubLinkEmitterCount = static_cast<int>(vitru::kSubLinkEmitterCount);
+	using SubLinkAxisLimit = vitru::SubLinkAxisLimit;
+	using SubLinkEmitter = vitru::SubLinkEmitterDefinition;
 	// Runtime-only authoring data. Offsets are particle-local world units.
 	struct SubLinkSlot {
 		bool enabled = false;

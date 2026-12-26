@@ -1348,6 +1348,12 @@ void EuclidEngine::advanceStaticParticleAssetJob() {
 	// without returning workspace semantics to EuclidEngine.
 	// =========================================================
 	m_tesseract.activateLoadedSingleParticleBase(editableVolumeRestored);
+	if (!m_tesseract.restoreSingleParticleSubLinks(*active)) {
+		m_staticAssetPanel.mode = ViewPort::ObjExportPanelMode::FAILED;
+		m_staticAssetPanel.statusText = "Sub-link GPU restore failed.";
+		m_staticAssetPanel.logLines.push_back("[ERROR] Assembly attachment restoration failed.");
+		return;
+	}
 
 	// =========================================================
 	// COMPLETE
@@ -1766,16 +1772,15 @@ bool EuclidEngine::makeCurrentStaticParticleAsset(
 		output.collision.shape = vitru::CollisionProxy::Shape::Sphere;
 		output.collision.radius = m_tesseract.singleParticleRadius();
 		output.refreshDerivedData();
-		return attachVolume(output);
+		return attachVolume(output) && m_tesseract.captureSingleParticleSubLinks(output);
 	}
 
 	const vitru::StaticParticleAsset* active =
 		m_assetRepository.activeStaticParticle();
 	if (!active) return false;
 	output = *active;
-	if (m_tesseract.singleParticleHasCommittedGeometry())
-		return attachVolume(output);
-	return true;
+	if (m_tesseract.singleParticleHasCommittedGeometry() && !attachVolume(output)) return false;
+	return m_tesseract.captureSingleParticleSubLinks(output);
 }
 
 void EuclidEngine::exportCurrentMeshOBJ() {

@@ -111,6 +111,12 @@ public:
 	bool singleParticleHasCommittedGeometry() const;
 	float singleParticleRadius() const;
 	void activateLoadedSingleParticleBase(bool editableVolumeRestored);
+	bool captureSingleParticleSubLinks(vitru::StaticParticleAsset& asset) const {
+		return m_singleParticleWorkspace.captureSubLinkAssembly(asset);
+	}
+	bool restoreSingleParticleSubLinks(const vitru::StaticParticleAsset& asset) {
+		return m_singleParticleWorkspace.restoreSubLinkAssembly(asset);
+	}
 
 	void processNavigationRequest();
 	void updateDomainTransition(const WorkspaceFrameContext& frame);

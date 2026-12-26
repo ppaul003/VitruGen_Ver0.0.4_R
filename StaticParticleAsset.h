@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <memory>
 #include <vector>
 
 namespace vitru {
@@ -170,6 +171,49 @@ struct VolumetricSourceMetadata {
 	}
 };
 
+// Canonical, GPU-independent sub-link data shared by both workspaces.
+static constexpr std::size_t kSubLinkSlotCount = 4u;
+static constexpr std::size_t kSubLinkEmitterCount = 4u;
+static constexpr std::uint32_t kStaticParticleSchemaVersion = 2u;
+
+enum class SubLinkJointType { Revolute = 0, Slide, None, Count };
+enum class SubLinkEmitterType { None = 0, Spawn, FX, Thruster, Count };
+
+struct SubLinkAxisLimit {
+	bool enabled = false;
+	int minDeg = 0;
+	int maxDeg = 180;
+};
+
+struct SubLinkEmitterDefinition {
+	bool enabled = false;
+	SubLinkEmitterType type = SubLinkEmitterType::None;
+	Vec3 offset{}; // Rest mesh-local world units; direction starts at +Z.
+	int pitchDeg = 0;
+	int yawDeg = 0;
+};
+
+struct StaticParticleAsset;
+
+struct SubLinkDefinition {
+	std::uint32_t slotIndex = 0u; // LINK_00 .. LINK_03; omitted slots are disabled.
+	SubLinkJointType jointType = SubLinkJointType::Revolute;
+	Vec3 jointOffset{};
+	Vec3 meshOffset{};
+	Vec3 meshRotationDegrees{}; // Rest pose pitch, yaw, roll.
+	float meshScale = 1.0f;
+	std::array<SubLinkAxisLimit, 3> axisLimits{};
+	float slideMin = 0.0f;
+	float slideMax = 1.0f;
+	bool jointCommitted = false;
+	std::array<SubLinkEmitterDefinition, kSubLinkEmitterCount> emitters{};
+	// Relative path within the parent bundle. A meshless joint has neither.
+	std::string attachmentManifest;
+	// Immutable CPU geometry/material payload. Not installed as a separate particle.
+	// Child assets must have no sub-links or native volume.
+	std::shared_ptr<const StaticParticleAsset> attachment;
+};
+
 struct StaticParticleAsset {
 	AssetId id = INVALID_ASSET_ID;
 	std::string name;
@@ -186,13 +230,19 @@ struct StaticParticleAsset {
 	std::uint32_t schemaVersion = 1;
 	std::uint32_t assetRevision = 1;
 	VolumetricSourceMetadata volumetricSource;
+	std::vector<SubLinkDefinition> subLinks;
 
 	bool validate(std::vector<std::string>* errors = nullptr) const;
+	// Manifest-only reads validate metadata before attachment geometry is decoded.
+	bool validateSubLinks(std::vector<std::string>* errors = nullptr, bool requirePayload = true) const;
 	void refreshDerivedData();
 	const TextureResource* findTexture(const std::string& textureId) const;
 	TextureResource* findTexture(const std::string& textureId);
 };
 
+std::string subLinkSlotName(std::uint32_t slotIndex);
+const char* subLinkJointTypeName(SubLinkJointType type);
+const char* subLinkEmitterTypeName(SubLinkEmitterType type);
 MeshBounds calculateMeshBounds(const MeshGeometry& mesh);
 const char* textureUsageName(TextureUsage usage);
 TextureUsage textureUsageFromName(const std::string& name);

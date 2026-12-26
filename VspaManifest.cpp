@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <limits>
 #include <fstream>
 #include <sstream>
 
@@ -96,6 +98,164 @@ void addManifestTexture(StaticParticleAsset& asset, const std::string& id, const
 	asset.textures.push_back(std::move(resource));
 }
 
+// New assembly values are intentionally strict: malformed metadata must not turn
+// into silently reset joints or accidentally duplicate a slot.
+bool strictInt(const JsonValue* value, int minimum, int maximum, int& output) {
+	if (!value || !value->isNumber()) return false;
+	const double n = value->number();
+	if (!std::isfinite(n) || n < minimum || n > maximum || std::floor(n) != n) return false;
+	output = static_cast<int>(n);
+	return true;
+}
+bool strictFloat(const JsonValue* value, float& output) {
+	if (!value || !value->isNumber()) return false;
+	const double n = value->number();
+	if (!std::isfinite(n) || std::abs(n) > (std::numeric_limits<float>::max)()) return false;
+	output = static_cast<float>(n);
+	return std::isfinite(output);
+}
+bool strictVec3(const JsonValue* value, Vec3& output) {
+	if (!value || !value->isArray() || value->arrayItems().size() != 3) return false;
+	return strictFloat(&value->arrayItems()[0], output.x) && strictFloat(&value->arrayItems()[1], output.y) &&
+		strictFloat(&value->arrayItems()[2], output.z);
+}
+bool strictBool(const JsonValue* value, bool& output) {
+	if (!value || !value->isBoolean()) return false;
+	output = value->boolean();
+	return true;
+}
+bool parseJointType(const JsonValue* value, SubLinkJointType& type) {
+	for (int i = 0; i < static_cast<int>(SubLinkJointType::Count); ++i) {
+		const auto candidate = static_cast<SubLinkJointType>(i);
+		if (text(value) == subLinkJointTypeName(candidate)) { type = candidate; return true; }
+	}
+	return false;
+}
+bool parseEmitterType(const JsonValue* value, SubLinkEmitterType& type) {
+	for (int i = 0; i < static_cast<int>(SubLinkEmitterType::Count); ++i) {
+		const auto candidate = static_cast<SubLinkEmitterType>(i);
+		if (text(value) == subLinkEmitterTypeName(candidate)) { type = candidate; return true; }
+	}
+	return false;
+}
+bool parseAssembly(const JsonValue* links, StaticParticleAsset& asset, VspaLoadReport& report) {
+	if (!links || !links->isArray() || links->arrayItems().size() > kSubLinkSlotCount) {
+		report.errors.push_back("VSPA v2 requires a sub_links array with at most four entries.");
+		return false;
+	}
+	for (const auto& value : links->arrayItems()) {
+		SubLinkDefinition link;
+		int slot = -1;
+		const auto* joint = value.find("joint");
+		const auto* axes = member(joint, "axis_limits");
+		const auto* emitters = value.find("emitters");
+		const auto* attachment = value.find("attachment_manifest");
+		bool valid = value.isObject() && strictInt(value.find("slot"), 0, 3, slot) &&
+			text(value.find("id")) == subLinkSlotName(static_cast<std::uint32_t>(slot)) &&
+			parseJointType(member(joint, "type"), link.jointType) &&
+			strictVec3(member(joint, "offset"), link.jointOffset) &&
+			strictFloat(member(joint, "slide_min"), link.slideMin) &&
+			strictFloat(member(joint, "slide_max"), link.slideMax) &&
+			strictBool(member(joint, "committed"), link.jointCommitted) &&
+			strictVec3(value.find("mesh_offset"), link.meshOffset) &&
+			strictVec3(value.find("rest_rotation_degrees"), link.meshRotationDegrees) &&
+			strictFloat(value.find("mesh_scale"), link.meshScale) &&
+			axes && axes->isArray() && axes->arrayItems().size() == 3 &&
+			emitters && emitters->isArray() && emitters->arrayItems().size() <= kSubLinkEmitterCount &&
+			attachment && attachment->isString();
+		if (!valid) { report.errors.push_back("Invalid VSPA sub-link metadata."); return false; }
+		link.slotIndex = static_cast<std::uint32_t>(slot);
+		link.attachmentManifest = attachment->string();
+		for (std::size_t i = 0; i < link.axisLimits.size(); ++i) {
+			const auto& axis = axes->arrayItems()[i];
+			auto& limit = link.axisLimits[i];
+			if (!strictBool(axis.find("enabled"), limit.enabled) ||
+				!strictInt(axis.find("min_degrees"), -180, 0, limit.minDeg) ||
+				!strictInt(axis.find("max_degrees"), 0, 180, limit.maxDeg)) {
+				report.errors.push_back("Invalid VSPA axis limits: " + subLinkSlotName(link.slotIndex));
+				return false;
+			}
+		}
+		for (const auto& item : emitters->arrayItems()) {
+			int emitterSlot = -1;
+			if (!strictInt(item.find("slot"), 0, 3, emitterSlot) || link.emitters[emitterSlot].enabled) {
+				report.errors.push_back("Invalid or duplicate VSPA emitter slot.");
+				return false;
+			}
+			auto& emitter = link.emitters[emitterSlot];
+			emitter.enabled = true;
+			if (!parseEmitterType(item.find("type"), emitter.type) ||
+				!strictVec3(item.find("offset"), emitter.offset) ||
+				!strictInt(item.find("pitch_degrees"), 0, 359, emitter.pitchDeg) ||
+				!strictInt(item.find("yaw_degrees"), 0, 359, emitter.yawDeg)) {
+				report.errors.push_back("Invalid VSPA emitter properties.");
+				return false;
+			}
+		}
+		// Require the generated relative attachment path; never fuzzy-match a
+		// missing attachment to another link's geometry.
+		if (!link.attachmentManifest.empty()) {
+			const fs::path expected = fs::path("attachments") / subLinkSlotName(link.slotIndex) / "attachment.vspa-part.json";
+			const fs::path supplied(link.attachmentManifest);
+			std::error_code ec;
+			const fs::path canonicalRoot = fs::weakly_canonical(report.assetRoot, ec);
+			if (ec || supplied != expected || !fs::is_regular_file(report.assetRoot / supplied, ec) || ec) {
+				report.errors.push_back("Missing or unsafe attachment manifest: " + link.attachmentManifest);
+				return false;
+			}
+			const fs::path canonicalChild = fs::weakly_canonical(report.assetRoot / supplied, ec);
+			if (ec || canonicalChild.lexically_relative(canonicalRoot) != expected) {
+				report.errors.push_back("Attachment manifest resolves outside its canonical slot path.");
+				return false;
+			}
+			report.filesFound.push_back(canonicalChild);
+			link.attachmentManifest = expected.generic_string();
+		}
+		asset.subLinks.push_back(std::move(link));
+	}
+	return asset.validateSubLinks(&report.errors, false);
+}
+JsonValue writeAssembly(const StaticParticleAsset& asset) {
+	JsonValue links = JsonValue::array();
+	for (const auto& link : asset.subLinks) {
+		JsonValue item = JsonValue::object(), joint = JsonValue::object(), axes = JsonValue::array();
+		item["slot"] = JsonValue(static_cast<double>(link.slotIndex));
+		item["id"] = JsonValue(subLinkSlotName(link.slotIndex));
+		item["attachment_manifest"] = JsonValue(link.attachmentManifest);
+		joint["type"] = JsonValue(subLinkJointTypeName(link.jointType));
+		joint["offset"] = vec3(link.jointOffset);
+		joint["committed"] = JsonValue(link.jointCommitted);
+		joint["slide_min"] = JsonValue(link.slideMin);
+		joint["slide_max"] = JsonValue(link.slideMax);
+		for (const auto& limit : link.axisLimits) {
+			JsonValue axis = JsonValue::object();
+			axis["enabled"] = JsonValue(limit.enabled);
+			axis["min_degrees"] = JsonValue(static_cast<double>(limit.minDeg));
+			axis["max_degrees"] = JsonValue(static_cast<double>(limit.maxDeg));
+			axes.push(std::move(axis));
+		}
+		joint["axis_limits"] = std::move(axes); // PITCH, YAW, ROLL
+		item["joint"] = std::move(joint);
+		item["mesh_offset"] = vec3(link.meshOffset);
+		item["rest_rotation_degrees"] = vec3(link.meshRotationDegrees);
+		item["mesh_scale"] = JsonValue(link.meshScale);
+		JsonValue emitters = JsonValue::array();
+		for (std::size_t i = 0; i < link.emitters.size(); ++i) {
+			const auto& emitter = link.emitters[i];
+			if (!emitter.enabled) continue;
+			JsonValue e = JsonValue::object();
+			e["slot"] = JsonValue(static_cast<double>(i));
+			e["type"] = JsonValue(subLinkEmitterTypeName(emitter.type));
+			e["offset"] = vec3(emitter.offset);
+			e["pitch_degrees"] = JsonValue(static_cast<double>(emitter.pitchDeg));
+			e["yaw_degrees"] = JsonValue(static_cast<double>(emitter.yawDeg));
+			emitters.push(std::move(e));
+		}
+		item["emitters"] = std::move(emitters);
+		links.push(std::move(item));
+	}
+	return links;
+}
 } // namespace
 
 bool loadVspaManifest(const fs::path& manifestPath, StaticParticleAsset& output, VspaLoadReport& report) {
@@ -107,9 +267,12 @@ bool loadVspaManifest(const fs::path& manifestPath, StaticParticleAsset& output,
 	if (!parsed.success || !parsed.value.isObject()) { report.errors.push_back("VSPA JSON parse failed at byte " + std::to_string(parsed.errorOffset) + ": " + parsed.error); return false; }
 	const std::string schema = text(parsed.value.find("schema"));
 	if (schema != "anaheim.vitrugen.static-particle") { report.errors.push_back("Unsupported VSPA schema: " + schema); return false; }
-	const std::uint32_t version = static_cast<std::uint32_t>(number(parsed.value.find("schema_version"), 0.0));
-	if (version == 0u) { report.errors.push_back("VSPA schema_version is missing or invalid."); return false; }
-	if (version > 1u) { report.errors.push_back("VSPA schema version " + std::to_string(version) + " is newer than this runtime supports."); return false; }
+	const double rawVersion = number(parsed.value.find("schema_version"), 0.0);
+	if (rawVersion != 1.0 && rawVersion != 2.0) {
+		report.errors.push_back("Unsupported VSPA schema_version (supported: 1, 2).");
+		return false;
+	}
+	const std::uint32_t version = static_cast<std::uint32_t>(rawVersion);
 	StaticParticleAsset asset; asset.schema = schema; asset.schemaVersion = version;
 	const JsonValue* identity = parsed.value.find("static_particle"); if (!identity) identity = parsed.value.find("asset");
 	asset.name = text(member(identity, "name"), text(member(identity, "display_name"), manifestPath.stem().stem().string()));
@@ -135,6 +298,17 @@ bool loadVspaManifest(const fs::path& manifestPath, StaticParticleAsset& output,
 		const Vec3 emissive = readVec3(item.find("emissive_factor")); material.emissiveFactor[0] = emissive.x; material.emissiveFactor[1] = emissive.y; material.emissiveFactor[2] = emissive.z; material.emissiveIntensity = static_cast<float>(number(item.find("emissive_intensity"), 1.0));
 		material.alphaMode = alphaMode(text(item.find("alpha_mode"))); material.alphaCutoff = static_cast<float>(number(item.find("alpha_cutoff"), 0.5)); material.doubleSided = boolean(item.find("double_sided"));
 		material.castShadows = boolean(item.find("cast_shadows"), true); material.receiveShadows = boolean(item.find("receive_shadows"), true); material.rayTracingVisible = boolean(item.find("ray_tracing_visible"), true);
+		const Vec3 ambient = readVec3(item.find("ambient_factor"));
+		const Vec3 specular = readVec3(item.find("specular_factor"));
+		material.ambientFactor[0] = ambient.x; material.ambientFactor[1] = ambient.y; material.ambientFactor[2] = ambient.z;
+		material.specularFactor[0] = specular.x; material.specularFactor[1] = specular.y; material.specularFactor[2] = specular.z;
+		material.shininess = static_cast<float>(number(item.find("shininess"), 0));
+		material.opticalDensity = static_cast<float>(number(item.find("optical_density"), 1));
+		material.legacyIlluminationModel = static_cast<int>(number(item.find("legacy_illumination_model"), 2));
+		material.metallicRoughnessTextureId = text(item.find("metallic_roughness_texture_id"));
+		material.occlusionTextureId = text(item.find("occlusion_texture_id"));
+		if (const auto* ids = item.find("custom_texture_ids"))
+			if (ids->isArray()) for (const auto& id : ids->arrayItems()) if (id.isString()) material.customTextureIds.push_back(id.string());
 		material.baseColorTextureId = text(item.find("base_color_texture_id")); material.alphaTextureId = text(item.find("alpha_texture_id")); material.heightTextureId = text(item.find("height_texture_id")); material.normalTextureId = text(item.find("normal_texture_id")); material.emissiveTextureId = text(item.find("emissive_texture_id"));
 		const JsonValue* legacyBase = item.find("base_color_texture"); if (legacyBase && legacyBase->isObject()) { const std::string id = "tex_" + std::to_string(asset.textures.size()) + "_base"; addManifestTexture(asset, id, text(legacyBase->find("file")), TextureUsage::BaseColor, text(legacyBase->find("color_space")), report.assetRoot, report); material.baseColorTextureId = id; }
 		const JsonValue* legacyNormal = item.find("normal_texture"); if (legacyNormal && legacyNormal->isObject()) { const std::string id = "tex_" + std::to_string(asset.textures.size()) + "_normal"; addManifestTexture(asset, id, text(legacyNormal->find("file")), TextureUsage::Normal, text(legacyNormal->find("color_space")), report.assetRoot, report); material.normalTextureId = id; }
@@ -274,6 +448,13 @@ bool loadVspaManifest(const fs::path& manifestPath, StaticParticleAsset& output,
 		}
 	}
 
+	if (version == 2u) {
+		if (!parseAssembly(parsed.value.find("sub_links"), asset, report)) return false;
+	}
+	else if (parsed.value.find("sub_links")) {
+		report.errors.push_back("sub_links requires VSPA schema_version 2.");
+		return false;
+	}
 	output = std::move(asset);
 
 	if (geometryPath.empty()) {
@@ -290,18 +471,31 @@ bool loadVspaManifest(const fs::path& manifestPath, StaticParticleAsset& output,
 
 bool writeVspaManifest(const fs::path& manifestPath, const StaticParticleAsset& asset, VspaSaveReport& report) {
 	report = VspaSaveReport{}; report.manifestPath = manifestPath; report.assetRoot = manifestPath.parent_path();
-	JsonValue root = JsonValue::object(); root["schema"] = JsonValue("anaheim.vitrugen.static-particle"); root["schema_version"] = JsonValue(static_cast<double>(asset.schemaVersion));
+	if (asset.schemaVersion < 1u || asset.schemaVersion > kStaticParticleSchemaVersion ||
+		!asset.validateSubLinks(&report.errors, false)) return false;
+	const std::uint32_t version = asset.subLinks.empty() ? asset.schemaVersion : kStaticParticleSchemaVersion;
+	for (const auto& link : asset.subLinks) if (link.attachment && link.attachmentManifest.empty()) {
+		report.errors.push_back("Attachment must be written to its bundle before saving the manifest.");
+		return false;
+	}
+	JsonValue root = JsonValue::object(); root["schema"] = JsonValue("anaheim.vitrugen.static-particle");
+	root["schema_version"] = JsonValue(static_cast<double>(version));
+	if (version == 2u) root["sub_links"] = writeAssembly(asset);
 	JsonValue identity = JsonValue::object(); identity["asset_revision"] = JsonValue(static_cast<double>(asset.assetRevision)); identity["id"] = JsonValue(std::to_string(asset.id)); identity["name"] = JsonValue(asset.name); identity["type"] = JsonValue("STATIC_PARTICLE"); root["static_particle"] = identity;
 	JsonValue geometry = JsonValue::object(); geometry["file"] = JsonValue(fs::path(asset.source.geometryFile).generic_string()); geometry["format"] = JsonValue("OBJ"); geometry["material_library"] = JsonValue(fs::path(asset.source.materialFile).generic_string()); geometry["index_policy"] = JsonValue("POSITION_UV_NORMAL_MATERIAL"); geometry["texcoord_0"] = JsonValue(!asset.mesh.uvs.empty()); geometry["texcoord_1"] = JsonValue(!asset.mesh.uvs1.empty()); root["geometry"] = geometry;
 	JsonValue bounds = JsonValue::object(); bounds["minimum"] = vec3(asset.bounds.min); bounds["maximum"] = vec3(asset.bounds.max); bounds["center"] = vec3(asset.bounds.center); bounds["extent"] = vec3(asset.bounds.extent); bounds["radius"] = JsonValue(asset.bounds.radius); root["bounds"] = bounds;
 	JsonValue submeshes = JsonValue::array(); for (const SubMesh& submesh : asset.submeshes) { JsonValue item = JsonValue::object(); item["name"] = JsonValue(submesh.name); item["first_index"] = JsonValue(static_cast<double>(submesh.firstIndex)); item["index_count"] = JsonValue(static_cast<double>(submesh.indexCount)); item["material_index"] = JsonValue(static_cast<double>(submesh.materialIndex)); submeshes.push(std::move(item)); } root["submeshes"] = submeshes;
-	JsonValue materials = JsonValue::array(); for (const MaterialSlot& material : asset.materials) { JsonValue item = JsonValue::object(); item["name"] = JsonValue(material.name); item["workflow"] = JsonValue(workflowName(material.workflow)); item["base_color_factor"] = vec4(material.baseColorFactor); item["metallic_factor"] = JsonValue(material.metallicFactor); item["roughness_factor"] = JsonValue(material.roughnessFactor); item["emissive_factor"] = vec3f(material.emissiveFactor); item["emissive_intensity"] = JsonValue(material.emissiveIntensity); item["alpha_mode"] = JsonValue(alphaModeName(material.alphaMode)); item["alpha_cutoff"] = JsonValue(material.alphaCutoff); item["double_sided"] = JsonValue(material.doubleSided); item["base_color_texture_id"] = JsonValue(material.baseColorTextureId); item["alpha_texture_id"] = JsonValue(material.alphaTextureId); item["height_texture_id"] = JsonValue(material.heightTextureId); item["normal_texture_id"] = JsonValue(material.normalTextureId); item["metallic_roughness_texture_id"] = JsonValue(material.metallicRoughnessTextureId); item["occlusion_texture_id"] = JsonValue(material.occlusionTextureId); item["emissive_texture_id"] = JsonValue(material.emissiveTextureId); item["cast_shadows"] = JsonValue(material.castShadows); item["receive_shadows"] = JsonValue(material.receiveShadows); item["ray_tracing_visible"] = JsonValue(material.rayTracingVisible); materials.push(std::move(item)); } root["materials"] = materials;
+	JsonValue materials = JsonValue::array(); for (const MaterialSlot& material : asset.materials) { JsonValue item = JsonValue::object(); item["name"] = JsonValue(material.name); item["workflow"] = JsonValue(workflowName(material.workflow)); item["base_color_factor"] = vec4(material.baseColorFactor); item["metallic_factor"] = JsonValue(material.metallicFactor); item["roughness_factor"] = JsonValue(material.roughnessFactor); item["emissive_factor"] = vec3f(material.emissiveFactor); item["emissive_intensity"] = JsonValue(material.emissiveIntensity); item["alpha_mode"] = JsonValue(alphaModeName(material.alphaMode)); item["alpha_cutoff"] = JsonValue(material.alphaCutoff); item["double_sided"] = JsonValue(material.doubleSided); item["ambient_factor"] = vec3f(material.ambientFactor); item["specular_factor"] = vec3f(material.specularFactor);
+		item["shininess"] = JsonValue(material.shininess); item["optical_density"] = JsonValue(material.opticalDensity);
+		item["legacy_illumination_model"] = JsonValue(static_cast<double>(material.legacyIlluminationModel));
+		JsonValue custom = JsonValue::array(); for (const auto& id : material.customTextureIds) custom.push(JsonValue(id));
+		item["custom_texture_ids"] = std::move(custom); item["base_color_texture_id"] = JsonValue(material.baseColorTextureId); item["alpha_texture_id"] = JsonValue(material.alphaTextureId); item["height_texture_id"] = JsonValue(material.heightTextureId); item["normal_texture_id"] = JsonValue(material.normalTextureId); item["metallic_roughness_texture_id"] = JsonValue(material.metallicRoughnessTextureId); item["occlusion_texture_id"] = JsonValue(material.occlusionTextureId); item["emissive_texture_id"] = JsonValue(material.emissiveTextureId); item["cast_shadows"] = JsonValue(material.castShadows); item["receive_shadows"] = JsonValue(material.receiveShadows); item["ray_tracing_visible"] = JsonValue(material.rayTracingVisible); materials.push(std::move(item)); } root["materials"] = materials;
 	JsonValue textures = JsonValue::array(), environments = JsonValue::array(); for (const TextureResource& texture : asset.textures) { JsonValue item = JsonValue::object(); item["id"] = JsonValue(texture.id); item["file"] = JsonValue(fs::path(texture.relativePath).generic_string()); item["type"] = JsonValue(texture.type == TextureType::Cubemap ? "CUBEMAP" : "TEXTURE_2D"); item["usage"] = JsonValue(textureUsageName(texture.usage)); item["color_space"] = JsonValue(texture.colorSpace == TextureColorSpace::SRGB ? "SRGB" : "LINEAR"); item["rendering_support"] = JsonValue(texture.renderingDeferred ? "DEFERRED" : "ACTIVE"); if (texture.type == TextureType::Cubemap) environments.push(item); else textures.push(item); } root["textures"] = textures; root["environment_maps"] = environments;
 	JsonValue targets = JsonValue::array(); for (const SurfaceTarget& target : asset.surfaceTargets) { JsonValue item = JsonValue::object(); item["name"] = JsonValue(target.name); item["face_index"] = JsonValue(static_cast<double>(target.faceIndex)); JsonValue points = JsonValue::array(); for (const Vec2& point : target.normalizedPolygon) { JsonValue pair = JsonValue::array(); pair.push(JsonValue(point.x)); pair.push(JsonValue(point.y)); points.push(std::move(pair)); } item["normalized_points"] = points; targets.push(std::move(item)); } root["surface_targets"] = targets;
 	JsonValue anchor = JsonValue::object(); anchor["particle_index"] = JsonValue(static_cast<double>(asset.anchor.particleIndex)); anchor["pivot_mode"] = JsonValue(pivotName(asset.anchor.pivotMode)); anchor["fit_mode"] = JsonValue(fitName(asset.anchor.fitMode)); anchor["translation"] = vec3(asset.anchor.translation); anchor["rotation_degrees"] = vec3(asset.anchor.rotationDegrees); anchor["scale"] = vec3(asset.anchor.scale); anchor["collision_radius"] = JsonValue(asset.collision.radius); root["particle_anchor"] = anchor;
 	JsonValue source = JsonValue::object(); source["kind"] = JsonValue(asset.source.kind); source["original_file"] = JsonValue(fs::path(asset.source.originalFile).filename().generic_string()); source["license_note"] = JsonValue(asset.source.licenseNote); source["source_units"] = JsonValue(asset.source.sourceUnits); source["source_up_axis"] = JsonValue(asset.source.sourceUpAxis); root["source"] = source;
 	JsonValue workspace = JsonValue::object(); workspace["file"] = JsonValue("SINGLE_PARTICLE_DATA/p0.obj"); workspace["canonical_asset_file"] = JsonValue(false); root["workspace_register"] = workspace;
-	JsonValue compatibility = JsonValue::object(); compatibility["minimum_vitrugen_version"] = JsonValue("0.0.4"); compatibility["asset_revision"] = JsonValue(static_cast<double>(asset.assetRevision)); root["compatibility"] = compatibility;
+	JsonValue compatibility = JsonValue::object(); compatibility["minimum_vitrugen_version"] = JsonValue(version == 2u ? "0.0.5" : "0.0.4"); compatibility["asset_revision"] = JsonValue(static_cast<double>(asset.assetRevision)); root["compatibility"] = compatibility;
 	JsonValue volume =
 		JsonValue::object();
 
