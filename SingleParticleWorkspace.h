@@ -109,6 +109,13 @@ public:
 		Count
 	};
 
+	enum class SubLinkJointType {
+		Revolute = 0,
+		Slide,
+		None,
+		Count
+	};
+
 	enum class VolumePrimitive {
 		Base = 0,
 		Sphere,
@@ -484,6 +491,7 @@ private:
 	void activateSubLinkPanelItem(int item, WorkspaceServices& services);
 	void resetSubLinkSlots();
 	const char* subLinkName(int slot) const;
+	const char* subLinkJointTypeName(SubLinkJointType type) const;
 	void appendVolumePanel(WorkspacePresentation& presentation) const;
 
 	bool initializeCadResources();
@@ -675,7 +683,14 @@ private:
 	static constexpr int kSubLinkSlotCount = 4;
 	SubLinkNode m_subLinkNode = SubLinkNode::Preview;
 	int m_selectedSubLink = 0;
-	std::array<bool, kSubLinkSlotCount> m_subLinkSlots{ true, false, false, false };
+	// Runtime-only authoring data. Offsets are particle-local world units.
+	struct SubLinkSlot {
+		bool enabled = false;
+		float3 jointOffset{ 0.0f, 0.0f, 0.0f };
+		SubLinkJointType jointType = SubLinkJointType::Revolute;
+	};
+	static constexpr float kSubLinkOffsetStep = 0.001f;
+	std::array<SubLinkSlot, kSubLinkSlotCount> m_subLinkSlots{{ SubLinkSlot{ true }, {}, {}, {} }};
 
 	AssemblyNode m_assemblyNode = AssemblyNode::Preview;
 	VolumeObjectState m_volume0State;

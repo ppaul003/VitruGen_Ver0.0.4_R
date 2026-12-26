@@ -261,7 +261,8 @@ public:
 		bool fillMeshBounds = false,
 		bool wireframe = false,
 		bool showCollisionProxy = false,
-		bool showRenderCage = false
+		bool showRenderCage = false,
+		const float3* jointOffset = nullptr
 	);
 
 	// Displays the currently loaded StaticParticleAsset inside the

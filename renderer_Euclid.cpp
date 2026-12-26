@@ -2343,7 +2343,8 @@ void EuclidRenderer::displayParticleWorkspace(
     bool fillMeshBounds,
     bool wireframe,
     bool showCollisionProxy,
-    bool showRenderCage) {
+    bool showRenderCage,
+    const float3* jointOffset) {
 
     if (!m_psystem) return;
 
@@ -2491,6 +2492,35 @@ void EuclidRenderer::displayParticleWorkspace(
 
         if (showRenderCage) {
             drawParticleRenderCage(p);
+        }
+
+        if (jointOffset) {
+            // This is a particle-local editing guide, not an additional collider.
+            // The existing model-view/projection matrices track the orbit camera.
+            const float3 joint = make_float3(p.position.x + jointOffset->x,
+                p.position.y + jointOffset->y, p.position.z + jointOffset->z);
+            glUseProgram(0);
+            glPushAttrib(GL_ENABLE_BIT | GL_DEPTH_BUFFER_BIT | GL_CURRENT_BIT |
+                GL_LINE_BIT | GL_POINT_BIT);
+            glDisable(GL_DEPTH_TEST); // keep the pivot visible even inside the sphere
+            glDepthMask(GL_FALSE);
+            glDisable(GL_BLEND);
+            glDisable(GL_LIGHTING);
+            glDisable(GL_TEXTURE_2D);
+            glDisable(GL_POINT_SMOOTH);
+            glDisable(GL_POINT_SPRITE_ARB);
+            glDisable(GL_VERTEX_PROGRAM_POINT_SIZE_NV);
+            glColor3f(1.0f, 1.0f, 0.0f);
+            glLineWidth(1.5f);
+            glBegin(GL_LINES);
+            glVertex3f(p.position.x, p.position.y, p.position.z);
+            glVertex3f(joint.x, joint.y, joint.z);
+            glEnd();
+            glPointSize(5.0f);
+            glBegin(GL_POINTS);
+            glVertex3f(joint.x, joint.y, joint.z);
+            glEnd();
+            glPopAttrib();
         }
     }
     glUseProgram(0);
