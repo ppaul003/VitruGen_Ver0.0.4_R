@@ -116,7 +116,22 @@ namespace {
 		MenuSubLinkRoll,
 		MenuSubLinkResetRotation,
 		MenuSubLinkConfigureJoint,
-		MenuSubLinkJointOffset
+		MenuSubLinkJointOffset,
+		MenuSubLinkCommitJoint,
+		MenuSubLinkOpenEmitters,
+		MenuSubLinkReturnJoint,
+		MenuSubLinkReturnMesh,
+		MenuSubLinkReturnPreview,
+		MenuSubLinkEditPitchLimit,
+		MenuSubLinkEditYawLimit,
+		MenuSubLinkEditRollLimit,
+		MenuSubLinkEditSlideLimit,
+		MenuSubLinkEmitterSlotBase = 320,
+		MenuSubLinkCreateEmitter = 324,
+		MenuSubLinkDeleteEmitter,
+		MenuSubLinkEmitterTypeBase = 330,
+		MenuSubLinkEmitterEditOffset = 334,
+		MenuSubLinkEmitterEditDirection
 	};
 }
 
@@ -179,6 +194,7 @@ bool SingleParticleWorkspace::finishSubLinkMeshPick(const vitru::StaticParticleA
 	if (!m_renderer->uploadStaticMesh(asset, model->mesh)) return false;
 	model->name = asset.name;
 	slot.attachmentMesh = std::move(model);
+	slot.jointCommitted = false;
 	return true;
 }
 
@@ -496,9 +512,30 @@ void SingleParticleWorkspace::render(
 				slot.jointOffset, slot.meshOffset, slot.meshRotationDeg, slot.meshScale };
 		}
 	}
-	const bool showJoint = subLinkEditing && selectedSlot.enabled &&
-		(m_subLinkNode == SubLinkNode::JointOffset || m_subLinkNode == SubLinkNode::MeshAttachment);
-	const bool showMeshCenter = showJoint && m_subLinkNode == SubLinkNode::MeshAttachment;
+	const bool showJoint = subLinkEditing && selectedSlot.enabled && m_subLinkNode != SubLinkNode::Preview;
+	const bool showMeshCenter = showJoint && m_subLinkNode != SubLinkNode::JointOffset;
+	std::array<EuclidRenderer::SubLinkEmitterPreview, kSubLinkEmitterCount> emitters{};
+	size_t emitterCount = 0;
+	if (showJoint && m_subLinkNode == SubLinkNode::ConfigureJoint && m_subLinkEmitterPanel) {
+		const auto& rest = selectedSlot.meshRotationDeg;
+		for (int i = 0; i < kSubLinkEmitterCount; ++i) {
+			const auto& emitter = selectedSlot.emitters[i];
+			if (!emitter.enabled) continue;
+			const auto offset = rotateLocalVectorXYZ({ emitter.offset.x, emitter.offset.y, emitter.offset.z }, rest.x, rest.y, rest.z);
+			const auto localDir = rotateLocalVectorXYZ({ 0, 0, 1 }, static_cast<float>(emitter.pitchDeg),
+				static_cast<float>(emitter.yawDeg), 0);
+			const auto direction = rotateLocalVectorXYZ(localDir, rest.x, rest.y, rest.z);
+			const float3 color = emitter.type == SubLinkEmitterType::FX ? make_float3(1.0f, 0.55f, 0.2f) :
+				emitter.type == SubLinkEmitterType::Thruster ? make_float3(0.8f, 0.4f, 1.0f) :
+				emitter.type == SubLinkEmitterType::Spawn ? make_float3(0.1f, 0.85f, 1.0f) : make_float3(0.85f, 0.85f, 0.85f);
+			emitters[emitterCount++] = {
+				make_float3(selectedSlot.jointOffset.x + selectedSlot.meshOffset.x + offset.x,
+					selectedSlot.jointOffset.y + selectedSlot.meshOffset.y + offset.y,
+					selectedSlot.jointOffset.z + selectedSlot.meshOffset.z + offset.z),
+				make_float3(direction.x, direction.y, direction.z), color, i == selectedSlot.selectedEmitter
+			};
+		}
+	}
 
 	renderer.displayParticleWorkspace(
 		frame.thetaRad,
@@ -517,7 +554,7 @@ void SingleParticleWorkspace::render(
 		showCage,
 		showJoint ? &selectedSlot.jointOffset : nullptr,
 		showMeshCenter ? &selectedSlot.meshOffset : nullptr,
-		attachments.data(), attachmentCount);
+		attachments.data(), attachmentCount, emitters.data(), emitterCount);
 }
 
 bool SingleParticleWorkspace::handleInput(
@@ -681,6 +718,8 @@ bool SingleParticleWorkspace::handleLayer3Input(
 					if (!disabledApply) break;
 				}
 			}
+			if (m_subLayer == SubLayer::SubLinkEdit && m_subLinkNode == SubLinkNode::ConfigureJoint)
+				m_subLinkLimitField = 0;
 			return true;
 		}
 		if (input.action == WorkspaceInputAction::Decrease ||
@@ -745,11 +784,13 @@ bool SingleParticleWorkspace::handleLayer3Input(
 		switch (input.action) {
 		case Action::Previous:
 		case Action::Next:
+			slot.jointCommitted = false;
 			slot.meshScale = (std::max)(0.10f, slot.meshScale +
 				(input.action == Action::Previous ? 0.05f : -0.05f));
 			return true;
 		case Action::Decrease:
 		case Action::Increase: {
+			slot.jointCommitted = false;
 			float& angle = slot.meshRotationAxis == ObjectRotationMode::Yaw ? slot.meshRotationDeg.y :
 				slot.meshRotationAxis == ObjectRotationMode::Roll ? slot.meshRotationDeg.z : slot.meshRotationDeg.x;
 			angle = std::fmod(angle + kSubLinkRotationSteps[slot.rotationIncrementIndex] *
@@ -970,8 +1011,13 @@ void SingleParticleWorkspace::backOneLayer(WorkspaceServices& services) {
 		m_activePanelItem = 0;
 	}
 	else if (m_subLayer == SubLayer::SubLinkEdit && m_subLinkNode != SubLinkNode::Preview) {
-		m_subLinkNode = m_subLinkNode == SubLinkNode::MeshAttachment
-			? SubLinkNode::JointOffset : SubLinkNode::Preview;
+		if (m_subLinkNode == SubLinkNode::ConfigureJoint && m_subLinkEmitterPanel) {
+			m_subLinkEmitterPanel = false;
+		} else {
+			m_subLinkNode = static_cast<SubLinkNode>(static_cast<int>(m_subLinkNode) - 1);
+			m_subLinkEmitterPanel = false;
+		}
+		m_subLinkLimitField = 0;
 		m_subLayerPanelOpen = true;
 		m_activePanelItem = 0;
 	}
@@ -1108,7 +1154,11 @@ void SingleParticleWorkspace::toggleSubLayerPanel() {
 int SingleParticleWorkspace::activePanelItemCount() const {
 	if (m_subLayer == SubLayer::Reference) return 4;
 	if (m_subLayer == SubLayer::ShapeEdit) return 7;
-	if (m_subLayer == SubLayer::SubLinkEdit) return m_subLinkNode == SubLinkNode::MeshAttachment ? 7 : 6;
+	if (m_subLayer == SubLayer::SubLinkEdit) {
+		if (m_subLinkNode == SubLinkNode::ConfigureJoint)
+			return m_subLinkEmitterPanel ? 10 : subLinkJointLimitRowCount() + 4;
+		return m_subLinkNode == SubLinkNode::MeshAttachment ? 7 : 6;
+	}
 	if (m_subLayer == SubLayer::MarchingCubes) return 5;
 	if (m_assemblyNode == AssemblyNode::Preview) return 5;
 	if (m_assemblyNode == AssemblyNode::ApplyToBase) return 3;
@@ -1155,6 +1205,9 @@ void SingleParticleWorkspace::adjustSubLayerPanelItem(
 		if (m_subLinkNode == SubLinkNode::Preview && m_activePanelItem == 0) {
 			m_selectedSubLink = (m_selectedSubLink + step + kSubLinkSlotCount) % kSubLinkSlotCount;
 		}
+		else if (m_subLinkNode == SubLinkNode::ConfigureJoint) {
+			adjustSubLinkNode3Value(direction);
+		}
 		else if (m_subLinkNode == SubLinkNode::JointOffset || m_subLinkNode == SubLinkNode::MeshAttachment) {
 			auto& slot = m_subLinkSlots[m_selectedSubLink];
 			if (!slot.enabled) return;
@@ -1164,6 +1217,7 @@ void SingleParticleWorkspace::adjustSubLayerPanelItem(
 			};
 			const bool mesh = m_subLinkNode == SubLinkNode::MeshAttachment;
 			auto& offset = mesh ? slot.meshOffset : slot.jointOffset;
+			if (m_activePanelItem < 3 || (!mesh && m_activePanelItem == 3)) slot.jointCommitted = false;
 			switch (m_activePanelItem) {
 			case 0: adjust(offset.x); break;
 			case 1: adjust(offset.y); break;
@@ -1428,14 +1482,190 @@ const char* SingleParticleWorkspace::subLinkJointTypeName(SubLinkJointType type)
 	}
 }
 
+const char* SingleParticleWorkspace::subLinkEmitterTypeName(SubLinkEmitterType type) const {
+	switch (type) {
+	case SubLinkEmitterType::Spawn: return "SPAWN";
+	case SubLinkEmitterType::FX: return "FX";
+	case SubLinkEmitterType::Thruster: return "THRUSTER";
+	default: return "NONE";
+	}
+}
+
+const char* SingleParticleWorkspace::subLinkEmitterName(int index) const {
+	static const char* names[kSubLinkEmitterCount] = {
+		"EMITTER_00", "EMITTER_01", "EMITTER_02", "EMITTER_03"
+	};
+	return names[index];
+}
+
+int SingleParticleWorkspace::subLinkJointLimitRowCount() const {
+	switch (m_subLinkSlots[m_selectedSubLink].jointType) {
+	case SubLinkJointType::Revolute: return 3;
+	case SubLinkJointType::Slide: return 1;
+	default: return 0;
+	}
+}
+
+int SingleParticleWorkspace::subLinkEnabledEmitterCount() const {
+	int count = 0;
+	for (const auto& emitter : m_subLinkSlots[m_selectedSubLink].emitters)
+		if (emitter.enabled) ++count;
+	return count;
+}
+
+bool SingleParticleWorkspace::canSetSubLinkEmitterType(SubLinkEmitterType type) const {
+	const auto& slot = m_subLinkSlots[m_selectedSubLink];
+	if (!slot.enabled || !slot.emitters[slot.selectedEmitter].enabled ||
+		type >= SubLinkEmitterType::Count) return false;
+	if (type == SubLinkEmitterType::None || type == SubLinkEmitterType::FX) return true;
+	for (int i = 0; i < kSubLinkEmitterCount; ++i)
+		if (i != slot.selectedEmitter && slot.emitters[i].enabled && slot.emitters[i].type == type)
+			return false;
+	return true;
+}
+
+void SingleParticleWorkspace::setSubLinkEmitterType(SubLinkEmitterType type) {
+	if (!canSetSubLinkEmitterType(type)) return;
+	auto& slot = m_subLinkSlots[m_selectedSubLink];
+	slot.emitters[slot.selectedEmitter].type = type;
+	slot.jointCommitted = false;
+}
+
+void SingleParticleWorkspace::cycleSubLinkEmitterType(int direction) {
+	const auto& slot = m_subLinkSlots[m_selectedSubLink];
+	auto type = slot.emitters[slot.selectedEmitter].type;
+	for (int i = 0; i < static_cast<int>(SubLinkEmitterType::Count); ++i) {
+		type = cycleEnum(type, static_cast<int>(SubLinkEmitterType::Count), direction);
+		if (canSetSubLinkEmitterType(type)) {
+			setSubLinkEmitterType(type);
+			return;
+		}
+	}
+}
+
+void SingleParticleWorkspace::adjustSubLinkNode3Value(int direction) {
+	if (!direction) return;
+	auto& slot = m_subLinkSlots[m_selectedSubLink];
+	if (!slot.enabled) return;
+	const int step = direction < 0 ? -1 : 1;
+	const auto adjustOffset = [&](float& value) {
+		value = std::round(value / kSubLinkOffsetStep + step) * kSubLinkOffsetStep;
+	};
+	if (m_subLinkEmitterPanel) {
+		if (m_activePanelItem == 0) {
+			slot.selectedEmitter = (slot.selectedEmitter + step + kSubLinkEmitterCount) % kSubLinkEmitterCount;
+			return;
+		}
+		auto& emitter = slot.emitters[slot.selectedEmitter];
+		if (!emitter.enabled) return;
+		switch (m_activePanelItem) {
+		case 3: adjustOffset(emitter.offset.x); break;
+		case 4: adjustOffset(emitter.offset.y); break;
+		case 5: adjustOffset(emitter.offset.z); break;
+		case 6: emitter.pitchDeg = (emitter.pitchDeg + step + 360) % 360; break;
+		case 7: emitter.yawDeg = (emitter.yawDeg + step + 360) % 360; break;
+		case 8: cycleSubLinkEmitterType(direction); return;
+		default: return;
+		}
+		slot.jointCommitted = false;
+		return;
+	}
+	if (m_activePanelItem >= subLinkJointLimitRowCount()) return;
+	if (slot.jointType == SubLinkJointType::Revolute) {
+		auto& limit = slot.axisLimits[m_activePanelItem];
+		if (m_subLinkLimitField == 0) limit.enabled = !limit.enabled;
+		else if (m_subLinkLimitField == 1) limit.minDeg = std::clamp(limit.minDeg + step, -180, 0);
+		else limit.maxDeg = std::clamp(limit.maxDeg + step, 0, 180);
+	}
+	else if (slot.jointType == SubLinkJointType::Slide) {
+		float& value = m_subLinkLimitField == 0 ? slot.slideMin : slot.slideMax;
+		adjustOffset(value);
+		value = m_subLinkLimitField == 0 ? (std::min)(0.0f, value) : (std::max)(0.0f, value);
+	}
+	slot.jointCommitted = false;
+}
+
+void SingleParticleWorkspace::activateSubLinkNode3Item(int item, WorkspaceServices& services) {
+	auto& slot = m_subLinkSlots[m_selectedSubLink];
+	if (!slot.enabled) return;
+	if (m_subLinkEmitterPanel) {
+		auto& emitter = slot.emitters[slot.selectedEmitter];
+		switch (item) {
+		case 0: slot.selectedEmitter = (slot.selectedEmitter + 1) % kSubLinkEmitterCount; break;
+		case 1:
+			if (!emitter.enabled) { emitter = SubLinkEmitter{}; emitter.enabled = true; slot.jointCommitted = false; }
+			break;
+		case 2:
+			if (emitter.enabled) { emitter = SubLinkEmitter{}; slot.jointCommitted = false; }
+			break;
+		case 8: cycleSubLinkEmitterType(1); break;
+		case 9:
+			m_subLinkEmitterPanel = false;
+			m_subLayerPanelOpen = true;
+			m_activePanelItem = subLinkJointLimitRowCount();
+			m_subLinkLimitField = 0;
+			updateCameraIntent(services);
+			break;
+		default: break;
+		}
+		return;
+	}
+	const int limitRows = subLinkJointLimitRowCount();
+	if (item < limitRows) {
+		m_subLinkLimitField = (m_subLinkLimitField + 1) % (slot.jointType == SubLinkJointType::Revolute ? 3 : 2);
+		return;
+	}
+	switch (item - limitRows) {
+	case 0:
+		m_subLinkEmitterPanel = true;
+		m_activePanelItem = 0;
+		m_subLayerPanelOpen = true;
+		break;
+	case 1: {
+		int spawnCount = 0, thrusterCount = 0;
+		for (const auto& emitter : slot.emitters) if (emitter.enabled) {
+			spawnCount += emitter.type == SubLinkEmitterType::Spawn;
+			thrusterCount += emitter.type == SubLinkEmitterType::Thruster;
+		}
+		bool valid = spawnCount <= 1 && thrusterCount <= 1;
+		if (slot.jointType == SubLinkJointType::Revolute)
+			for (const auto& limit : slot.axisLimits)
+				valid = valid && limit.minDeg >= -180 && limit.minDeg <= 0 && limit.maxDeg >= 0 && limit.maxDeg <= 180;
+		if (slot.jointType == SubLinkJointType::Slide)
+			valid = valid && std::isfinite(slot.slideMin) && std::isfinite(slot.slideMax) && slot.slideMin <= 0 && slot.slideMax >= 0;
+		slot.jointCommitted = valid;
+		break;
+	}
+	case 2:
+		m_subLinkNode = SubLinkNode::Preview;
+		m_activePanelItem = 0;
+		m_subLayerPanelOpen = true;
+		m_subLinkEmitterPanel = false;
+		break;
+	case 3:
+		m_subLinkNode = SubLinkNode::MeshAttachment;
+		m_activePanelItem = 0;
+		m_subLayerPanelOpen = true;
+		m_subLinkEmitterPanel = false;
+		break;
+	default: break;
+	}
+	m_subLinkLimitField = 0;
+	updateCameraIntent(services);
+}
+
 void SingleParticleWorkspace::resetSubLinkSlots() {
 	m_subLinkNode = SubLinkNode::Preview;
 	m_selectedSubLink = 0;
+	m_subLinkEmitterPanel = false;
+	m_subLinkLimitField = 0;
 	m_subLinkSlots = {};
 	m_subLinkSlots[0].enabled = true;
 }
 
 void SingleParticleWorkspace::enterSubLinkAuthoring(WorkspaceServices& services) {
+	m_subLinkEmitterPanel = false;
+	m_subLinkLimitField = 0;
 	m_subLayer = SubLayer::SubLinkEdit;
 	m_subLinkNode = SubLinkNode::Preview;
 	m_subLayerPanelOpen = true;
@@ -1448,8 +1678,10 @@ void SingleParticleWorkspace::activateSubLinkPanelItem(int item, WorkspaceServic
 	if (m_subLinkNode == SubLinkNode::JointOffset) {
 		switch (item) {
 		case 3: // E can also cycle the joint type, like other configuration rows.
-			if (slot.enabled) slot.jointType = cycleEnum(slot.jointType,
-				static_cast<int>(SubLinkJointType::Count), 1);
+			if (slot.enabled) {
+				slot.jointType = cycleEnum(slot.jointType, static_cast<int>(SubLinkJointType::Count), 1);
+				slot.jointCommitted = false;
+			}
 			break;
 		case 4: // [6]: CONFIGURE MESH ATTACHMENT
 			if (slot.enabled) {
@@ -1478,7 +1710,14 @@ void SingleParticleWorkspace::activateSubLinkPanelItem(int item, WorkspaceServic
 			slot.rotationIncrementIndex = (slot.rotationIncrementIndex + 1) % kSubLinkRotationStepCount;
 			break;
 		case 5:
-			std::printf("[SingleParticleWorkspace] SUB-LINK Node_3 reserved.\n");
+			if (slot.enabled) {
+				m_subLinkNode = SubLinkNode::ConfigureJoint;
+				m_subLinkEmitterPanel = false;
+				m_subLinkLimitField = 0;
+				m_subLayerPanelOpen = true;
+				m_activePanelItem = 0;
+				updateCameraIntent(services);
+			}
 			break;
 		case 6:
 			m_subLinkNode = SubLinkNode::JointOffset;
@@ -1488,6 +1727,10 @@ void SingleParticleWorkspace::activateSubLinkPanelItem(int item, WorkspaceServic
 			break;
 		default: break;
 		}
+		return;
+	}
+	if (m_subLinkNode == SubLinkNode::ConfigureJoint) {
+		activateSubLinkNode3Item(item, services);
 		return;
 	}
 	if (m_subLinkNode != SubLinkNode::Preview) return;
@@ -1845,6 +2088,60 @@ WorkspaceMenuPresentation SingleParticleWorkspace::buildMenu() const {
 			add("  Edit SUB-LINK Node Offset", MenuSubLinkJointOffset);
 			return menu;
 		}
+		if (m_subLinkNode == SubLinkNode::ConfigureJoint) {
+			const auto& slot = m_subLinkSlots[m_selectedSubLink];
+			add(m_subLinkEmitterPanel ? "- Sub-Layer 2: SUB-LINK Node 3 / Emitter" : "- Sub-Layer 2: SUB-LINK Node 3", 0, false);
+			divider();
+			if (m_subLinkEmitterPanel) {
+				add("Select EMITTER:", 0, false);
+				for (int i = 0; i < kSubLinkEmitterCount; ++i) {
+					const auto& emitter = slot.emitters[i];
+					std::string label = std::string(i == slot.selectedEmitter ? "* " : "  ") +
+						subLinkEmitterName(i) + (emitter.enabled ? std::string(" [") +
+						subLinkEmitterTypeName(emitter.type) + "]" : " [EMPTY]");
+					add(label, MenuSubLinkEmitterSlotBase + i);
+				}
+				divider();
+				const bool enabled = slot.emitters[slot.selectedEmitter].enabled;
+				add("Configure Selected EMITTER:", 0, false);
+				add("  Create EMITTER", MenuSubLinkCreateEmitter, !enabled);
+				add("  Delete EMITTER", MenuSubLinkDeleteEmitter, enabled);
+				add("  Edit Emitter Offset", MenuSubLinkEmitterEditOffset, enabled);
+				add("  Edit Emitter Direction", MenuSubLinkEmitterEditDirection, enabled);
+				divider();
+				add("Emitter Type:", 0, false);
+				for (int i = 0; i < static_cast<int>(SubLinkEmitterType::Count); ++i) {
+					const auto type = static_cast<SubLinkEmitterType>(i);
+					const bool allowed = canSetSubLinkEmitterType(type);
+					const std::string name = std::string(enabled && slot.emitters[slot.selectedEmitter].type == type ? "* " : "  ") +
+						subLinkEmitterTypeName(type) + (enabled && !allowed ? " [IN USE]" : "");
+					add(name, MenuSubLinkEmitterTypeBase + i, allowed);
+				}
+				divider();
+				add("  Return to Joint Configuration", MenuSubLinkReturnJoint);
+			}
+			else {
+				if (slot.jointType != SubLinkJointType::None) {
+					add("Edit Joint Limits:", 0, false);
+					if (slot.jointType == SubLinkJointType::Revolute) {
+						add("  Pitch", MenuSubLinkEditPitchLimit);
+						add("  Yaw", MenuSubLinkEditYawLimit);
+						add("  Roll", MenuSubLinkEditRollLimit);
+					} else add("  Slide", MenuSubLinkEditSlideLimit);
+					divider();
+				}
+				add("Emitter Configuration:", 0, false);
+				add("  Configure Emitter Nodes", MenuSubLinkOpenEmitters);
+				divider();
+				add("Edit Base:", 0, false);
+				add(slot.jointCommitted ? "* Commit To Base [READY]" : "* Commit To Base", MenuSubLinkCommitJoint);
+				divider();
+				add("Next/Prev SUB-LINK Node:", 0, false);
+				add("  Edit SUB-LINK", MenuSubLinkReturnPreview);
+				add("  Configure Mesh", MenuSubLinkReturnMesh);
+			}
+			return menu;
+		}
 		add("- Sub-Layer 2: SUB-LINK Node 0", 0, false);
 		divider();
 		add("Select SUB-LINK:", 0, false);
@@ -2085,6 +2382,7 @@ bool SingleParticleWorkspace::handleMenuCommand(
 	else if (m_subLayer == SubLayer::SubLinkEdit && m_subLinkNode == SubLinkNode::JointOffset &&
 		command >= MenuSubLinkJointTypeBase && command < MenuSubLinkJointTypeBase + static_cast<int>(SubLinkJointType::Count)) {
 		m_subLinkSlots[m_selectedSubLink].jointType = static_cast<SubLinkJointType>(command - MenuSubLinkJointTypeBase);
+		m_subLinkSlots[m_selectedSubLink].jointCommitted = false;
 	}
 	else if (m_subLayer == SubLayer::SubLinkEdit && m_subLinkNode == SubLinkNode::JointOffset && command == MenuSubLinkConfigureMesh) {
 		activateSubLinkPanelItem(4, services);
@@ -2097,14 +2395,51 @@ bool SingleParticleWorkspace::handleMenuCommand(
 		auto& slot = m_subLinkSlots[m_selectedSubLink];
 		switch (command) {
 		case MenuSubLinkScaleWhole: break; // W/S always edits uniform scale in Node_2.
-		case MenuSubLinkResetScale: slot.meshScale = 1.0f; break;
+		case MenuSubLinkResetScale: slot.meshScale = 1.0f; slot.jointCommitted = false; break;
 		case MenuSubLinkPitch: slot.meshRotationAxis = ObjectRotationMode::Pitch; break;
 		case MenuSubLinkYaw: slot.meshRotationAxis = ObjectRotationMode::Yaw; break;
 		case MenuSubLinkRoll: slot.meshRotationAxis = ObjectRotationMode::Roll; break;
-		case MenuSubLinkResetRotation: slot.meshRotationDeg = make_float3(0, 0, 0); break;
+		case MenuSubLinkResetRotation: slot.meshRotationDeg = make_float3(0, 0, 0); slot.jointCommitted = false; break;
 		case MenuSubLinkConfigureJoint: activateSubLinkPanelItem(5, services); break;
 		case MenuSubLinkJointOffset: activateSubLinkPanelItem(6, services); break;
 		default: break;
+		}
+	}
+	else if (m_subLayer == SubLayer::SubLinkEdit && m_subLinkNode == SubLinkNode::ConfigureJoint) {
+		auto& slot = m_subLinkSlots[m_selectedSubLink];
+		if (command == MenuBack || command == MenuTogglePanel) return false; // handled above
+		if (m_subLinkEmitterPanel) {
+			if (command >= MenuSubLinkEmitterSlotBase && command < MenuSubLinkEmitterSlotBase + kSubLinkEmitterCount)
+				slot.selectedEmitter = command - MenuSubLinkEmitterSlotBase;
+			else if (command == MenuSubLinkCreateEmitter) activateSubLinkNode3Item(1, services);
+			else if (command == MenuSubLinkDeleteEmitter) activateSubLinkNode3Item(2, services);
+			else if (command == MenuSubLinkReturnJoint) activateSubLinkNode3Item(9, services);
+			else if (command >= MenuSubLinkEmitterTypeBase &&
+				command < MenuSubLinkEmitterTypeBase + static_cast<int>(SubLinkEmitterType::Count)) {
+				const auto type = static_cast<SubLinkEmitterType>(command - MenuSubLinkEmitterTypeBase);
+				if (!canSetSubLinkEmitterType(type)) return false;
+				setSubLinkEmitterType(type);
+			}
+			else if (command == MenuSubLinkEmitterEditOffset || command == MenuSubLinkEmitterEditDirection) {
+				if (!slot.emitters[slot.selectedEmitter].enabled) return false;
+				m_subLayerPanelOpen = true;
+				m_activePanelItem = command == MenuSubLinkEmitterEditOffset ? 3 : 6;
+			}
+			else return false;
+		}
+		else {
+			const int rows = subLinkJointLimitRowCount();
+			if (command == MenuSubLinkOpenEmitters) activateSubLinkNode3Item(rows, services);
+			else if (command == MenuSubLinkCommitJoint) activateSubLinkNode3Item(rows + 1, services);
+			else if (command == MenuSubLinkReturnPreview) activateSubLinkNode3Item(rows + 2, services);
+			else if (command == MenuSubLinkReturnMesh) activateSubLinkNode3Item(rows + 3, services);
+			else if ((rows == 3 && command >= MenuSubLinkEditPitchLimit && command <= MenuSubLinkEditRollLimit) ||
+				(rows == 1 && command == MenuSubLinkEditSlideLimit)) {
+				m_subLayerPanelOpen = true;
+				m_activePanelItem = rows == 1 ? 0 : command - MenuSubLinkEditPitchLimit;
+				m_subLinkLimitField = 0;
+			}
+			else return false;
 		}
 	}
 	else if (command == MenuToVolume &&
@@ -2353,7 +2688,10 @@ WorkspacePresentation SingleParticleWorkspace::buildLayer3Presentation() const {
 		p.nodeTrack.nodeCount = static_cast<int>(SubLinkNode::Count);
 		const bool jointOffset = m_subLinkNode == SubLinkNode::JointOffset;
 		const bool meshAttachment = m_subLinkNode == SubLinkNode::MeshAttachment;
-		p.nodeTrack.activeNodeLabel = meshAttachment ? "Node_2: Mesh Attachment" :
+		const bool configureJoint = m_subLinkNode == SubLinkNode::ConfigureJoint;
+		p.nodeTrack.activeNodeLabel = configureJoint ?
+			(m_subLinkEmitterPanel ? "Node_3: Emitter Configuration" : "Node_3: Configure Joint Node") :
+			meshAttachment ? "Node_2: Mesh Attachment" :
 			jointOffset ? "Node_1: Joint Node Offset" : "Node_0: Preview SUB-LINK";
 		appendSubLinkPanel(p);
 		p.statusLine = p.nodeTrack.activeNodeLabel;
@@ -2363,6 +2701,11 @@ WorkspacePresentation SingleParticleWorkspace::buildLayer3Presentation() const {
 			: (meshAttachment ? "W/S: Scale    A/D: Rotate    TAB: Panel    RMB: Menu" : "TAB: Show panel    RMB: Menu");
 		p.footerLine2 = meshAttachment ? "Q: Joint Node Offset" :
 			jointOffset ? "Q: Preview SUB-LINK" : "Q: Render setup";
+		if (configureJoint) {
+			p.footerLine1 = m_subLayerPanelOpen ? "W/S: Select    A/D: Change    E: Field / Activate    TAB: Hide" :
+				"TAB: Show panel    RMB: Menu";
+			p.footerLine2 = m_subLinkEmitterPanel ? "Q: Joint Configuration" : "Q: Mesh Attachment";
+		}
 	}
 	else if (m_subLayer == SubLayer::MarchingCubes) {
 		// Keep semantic contents alive while the panel slides out.
@@ -2556,8 +2899,86 @@ void SingleParticleWorkspace::appendShapePanel(WorkspacePresentation& p) const {
 	p.sections.push_back(traversal);
 }
 
+void SingleParticleWorkspace::appendSubLinkNode3Panel(WorkspacePresentation& p) const {
+	const auto& slot = m_subLinkSlots[m_selectedSubLink];
+	const auto number = [](float value) {
+		char text[32];
+		std::snprintf(text, sizeof(text), "%.3f", value);
+		return std::string(text);
+	};
+	const auto row = [&](int index, const std::string& label, const std::string& value = "") {
+		return makeRow("[" + std::to_string(index + 1) + "]: " + label, value, m_activePanelItem == index);
+	};
+	if (m_subLinkEmitterPanel) {
+		const auto& emitter = slot.emitters[slot.selectedEmitter];
+		WorkspacePanelSection selection;
+		selection.heading = std::string("Emitter Configuration: ") + subLinkName(m_selectedSubLink);
+		selection.rows.push_back(row(0, "SELECT EMITTER", std::string(subLinkEmitterName(slot.selectedEmitter)) +
+			(emitter.enabled ? " [ENABLED]" : " [EMPTY]")));
+		selection.rows.push_back(row(1, "CREATE EMITTER"));
+		selection.rows.push_back(row(2, "DELETE EMITTER"));
+		p.sections.push_back(selection);
+		WorkspacePanelSection offset;
+		offset.heading = "Emitter Offset:";
+		offset.rows.push_back(row(3, "X OFFSET", emitter.enabled ? number(emitter.offset.x) : "---"));
+		offset.rows.push_back(row(4, "Y OFFSET", emitter.enabled ? number(emitter.offset.y) : "---"));
+		offset.rows.push_back(row(5, "Z OFFSET", emitter.enabled ? number(emitter.offset.z) : "---"));
+		p.sections.push_back(offset);
+		WorkspacePanelSection direction;
+		direction.heading = "Emitter Direction:";
+		direction.rows.push_back(row(6, "PITCH", emitter.enabled ? std::to_string(emitter.pitchDeg) : "---"));
+		direction.rows.push_back(row(7, "YAW", emitter.enabled ? std::to_string(emitter.yawDeg) : "---"));
+		p.sections.push_back(direction);
+		WorkspacePanelSection property;
+		property.heading = "Emitter Property:";
+		property.rows.push_back(row(8, "TYPE", emitter.enabled ? subLinkEmitterTypeName(emitter.type) : "---"));
+		p.sections.push_back(property);
+		WorkspacePanelSection nav;
+		nav.heading = "Next/Prev Panel:";
+		nav.rows.push_back(row(9, "RETURN TO JOINT CONFIGURATION"));
+		p.sections.push_back(nav);
+		return;
+	}
+	const int rows = subLinkJointLimitRowCount();
+	WorkspacePanelSection joint;
+	joint.heading = std::string("=== Edit ") + subLinkName(m_selectedSubLink) + " {" +
+		subLinkJointTypeName(slot.jointType) + "} ===";
+	const auto focus = [&](int i, int field) { return m_activePanelItem == i && m_subLinkLimitField == field ? "*" : ""; };
+	if (slot.jointType == SubLinkJointType::Revolute) {
+		static const char* axes[] = { "PITCH", "YAW", "ROLL" };
+		for (int i = 0; i < 3; ++i) {
+			const auto& limit = slot.axisLimits[i];
+			joint.rows.push_back(row(i, std::string(axes[i]) + " [" + focus(i, 0) +
+				(limit.enabled ? "ENABLE" : "NONE") + "] {" + focus(i, 1) + "MIN:" +
+				std::to_string(limit.minDeg) + "} {" + focus(i, 2) + "MAX:" + std::to_string(limit.maxDeg) + "}"));
+		}
+	}
+	else if (slot.jointType == SubLinkJointType::Slide) {
+		joint.rows.push_back(row(0, std::string("SLIDE {") + focus(0, 0) + "MIN:" +
+			number(slot.slideMin) + "} {" + focus(0, 1) + "MAX:" + number(slot.slideMax) + "}"));
+	}
+	p.sections.push_back(joint);
+	WorkspacePanelSection emitters;
+	emitters.heading = "Emitter Configuration:";
+	emitters.rows.push_back(row(rows, "CONFIGURE EMITTER NODES", std::to_string(subLinkEnabledEmitterCount()) + "/4"));
+	p.sections.push_back(emitters);
+	WorkspacePanelSection apply;
+	apply.heading = "Apply Joint:";
+	apply.rows.push_back(row(rows + 1, slot.jointCommitted ? "COMMIT JOINT NODE [READY]" : "COMMIT JOINT NODE"));
+	p.sections.push_back(apply);
+	WorkspacePanelSection nav;
+	nav.heading = "Next/Prev Node:";
+	nav.rows.push_back(row(rows + 2, "PREVIEW SUB-LINK"));
+	nav.rows.push_back(row(rows + 3, "CONFIGURE MESH ATTACHMENT"));
+	p.sections.push_back(nav);
+}
+
 void SingleParticleWorkspace::appendSubLinkPanel(WorkspacePresentation& p) const {
 	p.subLayerPanelLayout = WorkspaceSubLayerPanelLayout::SubLinkPreview;
+	if (m_subLinkNode == SubLinkNode::ConfigureJoint) {
+		appendSubLinkNode3Panel(p);
+		return;
+	}
 
 	if (m_subLinkNode == SubLinkNode::JointOffset) {
 		const auto& slot = m_subLinkSlots[m_selectedSubLink];
@@ -3043,6 +3464,8 @@ const char* SingleParticleWorkspace::runtimeSubLayerName() const {
 		return "SUB_LAYER_2 MESH / VOLUME PREVIEW AND EDIT";
 
 	case SubLayer::SubLinkEdit:
+		if (m_subLinkNode == SubLinkNode::ConfigureJoint) return m_subLinkEmitterPanel ?
+			"SUB_LAYER_2 SUB-LINK NODE_3 EMITTER CONFIGURATION" : "SUB_LAYER_2 SUB-LINK NODE_3 JOINT CONFIGURATION";
 		if (m_subLinkNode == SubLinkNode::MeshAttachment) return "SUB_LAYER_2 SUB-LINK NODE_2 MESH ATTACHMENT";
 		return m_subLinkNode == SubLinkNode::JointOffset
 			? "SUB_LAYER_2 SUB-LINK NODE_1 JOINT OFFSET" : "SUB_LAYER_2 SUB-LINK NODE_0";
@@ -3143,6 +3566,16 @@ string SingleParticleWorkspace::buildRuntimeObjectLine() const {
 			std::snprintf(line, sizeof(line), "SUB-LINK: %s | MESH: %.35s | SCALE %.2fx | P/Y/R %.0f / %.0f / %.0f | AXIS %s",
 				subLinkName(m_selectedSubLink), slot.attachmentMesh ? slot.attachmentMesh->name.c_str() : "NONE",
 				slot.meshScale, slot.meshRotationDeg.x, slot.meshRotationDeg.y, slot.meshRotationDeg.z, axis);
+			return line;
+		}
+		if (m_subLinkNode == SubLinkNode::ConfigureJoint) {
+			std::string line = std::string("SUB-LINK: ") + subLinkName(m_selectedSubLink) +
+				" | JOINT: " + subLinkJointTypeName(slot.jointType) + (slot.jointCommitted ? " [COMMITTED]" : " [EDITING]");
+			if (m_subLinkEmitterPanel) {
+				const auto& emitter = slot.emitters[slot.selectedEmitter];
+				line += std::string(" | ") + subLinkEmitterName(slot.selectedEmitter) +
+					" [" + (emitter.enabled ? subLinkEmitterTypeName(emitter.type) : "EMPTY") + "]";
+			}
 			return line;
 		}
 		return std::string("OBJECT: SINGLE_PARTICLE | SUB-LINK: ") +
@@ -3308,9 +3741,20 @@ string SingleParticleWorkspace::buildRuntimeHelpLine() const {
 				return "W/S: Scale    A/D: Rotate    TAB: Show mesh panel    RMB: Menu    Q: Joint offset";
 			if (m_activePanelItem == 3)
 				return "E: Select OBJ mesh    W/S: Select    Q: Joint offset";
-			if (m_activePanelItem == 5)
-				return "SUB-LINK NODE_3 RESERVED    W/S: Select    Q: Joint offset";
 			return "W/S: Select    A/D: Change value    E: Activate    TAB: Hide    Q: Joint offset";
+		}
+		if (m_subLinkNode == SubLinkNode::ConfigureJoint) {
+			if (!m_subLayerPanelOpen) return "TAB: Show panel    RMB: Menu    Q: Back";
+			if (m_subLinkEmitterPanel) {
+				const auto& slot = m_subLinkSlots[m_selectedSubLink];
+				if (m_activePanelItem >= 3 && m_activePanelItem <= 8 && !slot.emitters[slot.selectedEmitter].enabled)
+					return "CREATE SELECTED EMITTER FIRST    W/S: Select    Q: Joint configuration";
+				if (m_activePanelItem == 8) return "A/D: Type (one SPAWN and one THRUSTER per link)    Q: Back";
+				return "W/S: Select    A/D: Change    E: Activate    TAB: Hide    Q: Joint configuration";
+			}
+			if (m_activePanelItem < subLinkJointLimitRowCount())
+				return "E: Select * field    A/D: Change value    W/S: Select row    Q: Mesh attachment";
+			return "W/S: Select    E: Activate    TAB: Hide    Q: Mesh attachment";
 		}
 		if (!m_subLayerPanelOpen)
 			return "TAB: Show sub-link panel    RMB: Menu    Q: Render setup";

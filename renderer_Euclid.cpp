@@ -2347,7 +2347,9 @@ void EuclidRenderer::displayParticleWorkspace(
     const float3* jointOffset,
     const float3* meshOffset,
     const SubLinkMeshPreview* attachments,
-    size_t attachmentCount) {
+    size_t attachmentCount,
+    const SubLinkEmitterPreview* emitters,
+    size_t emitterCount) {
 
     if (!m_psystem) return;
 
@@ -2556,6 +2558,47 @@ void EuclidRenderer::displayParticleWorkspace(
                 glBegin(GL_POINTS);
                 glVertex3f(center.x, center.y, center.z);
                 glEnd();
+            }
+            glPopAttrib();
+        }
+        if (emitters && emitterCount) {
+            glUseProgram(0);
+            glPushAttrib(GL_ENABLE_BIT | GL_DEPTH_BUFFER_BIT | GL_CURRENT_BIT | GL_LINE_BIT | GL_POINT_BIT);
+            glDisable(GL_DEPTH_TEST);
+            glDepthMask(GL_FALSE);
+            glDisable(GL_TEXTURE_2D);
+            glDisable(GL_LIGHTING);
+            glDisable(GL_BLEND);
+            glDisable(GL_POINT_SMOOTH);
+            glDisable(GL_POINT_SPRITE_ARB);
+            glDisable(GL_VERTEX_PROGRAM_POINT_SIZE_NV);
+            const float length = (std::max)(0.015f, p.radius * 0.55f);
+            // Selected guide drawn last for coincident emitters.
+            for (int pass = 0; pass < 2; ++pass) {
+                for (size_t i = 0; i < emitterCount; ++i) {
+                    const auto& e = emitters[i];
+                    if (e.selected != (pass == 1)) continue;
+                    const vec3 start(p.position.x + e.positionOffset.x,
+                        p.position.y + e.positionOffset.y, p.position.z + e.positionOffset.z);
+                    const vec3 dir(e.direction.x, e.direction.y, e.direction.z);
+                    const vec3 end = start + dir * length;
+                    const vec3 side = glm::normalize(glm::cross(dir,
+                        std::abs(dir.y) > 0.9f ? vec3(1, 0, 0) : vec3(0, 1, 0)));
+                    const vec3 arm = end - dir * (length * 0.22f);
+                    const vec3 a = arm + side * (length * 0.12f);
+                    const vec3 b = arm - side * (length * 0.12f);
+                    glColor3f(e.color.x, e.color.y, e.color.z);
+                    glLineWidth(e.selected ? 2.5f : 1.4f);
+                    glBegin(GL_LINES);
+                    glVertex3fv(&start.x); glVertex3fv(&end.x);
+                    glVertex3fv(&end.x); glVertex3fv(&a.x);
+                    glVertex3fv(&end.x); glVertex3fv(&b.x);
+                    glEnd();
+                    glPointSize(e.selected ? 7.0f : 4.0f);
+                    glBegin(GL_POINTS);
+                    glVertex3fv(&start.x);
+                    glEnd();
+                }
             }
             glPopAttrib();
         }

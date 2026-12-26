@@ -117,6 +117,8 @@ public:
 		Count
 	};
 
+	enum class SubLinkEmitterType { None = 0, Spawn, FX, Thruster, Count };
+
 	enum class VolumePrimitive {
 		Base = 0,
 		Sphere,
@@ -494,6 +496,16 @@ private:
 	void resetSubLinkSlots();
 	const char* subLinkName(int slot) const;
 	const char* subLinkJointTypeName(SubLinkJointType type) const;
+	const char* subLinkEmitterTypeName(SubLinkEmitterType type) const;
+	const char* subLinkEmitterName(int index) const;
+	int subLinkJointLimitRowCount() const;
+	int subLinkEnabledEmitterCount() const;
+	bool canSetSubLinkEmitterType(SubLinkEmitterType type) const;
+	void setSubLinkEmitterType(SubLinkEmitterType type);
+	void cycleSubLinkEmitterType(int direction);
+	void adjustSubLinkNode3Value(int direction);
+	void activateSubLinkNode3Item(int item, WorkspaceServices& services);
+	void appendSubLinkNode3Panel(WorkspacePresentation& p) const;
 	void appendVolumePanel(WorkspacePresentation& presentation) const;
 
 	bool initializeCadResources();
@@ -685,6 +697,21 @@ private:
 	static constexpr int kSubLinkSlotCount = 4;
 	SubLinkNode m_subLinkNode = SubLinkNode::Preview;
 	int m_selectedSubLink = 0;
+	bool m_subLinkEmitterPanel = false;
+	int m_subLinkLimitField = 0; // Revolute: ENABLE/MIN/MAX. Slide: MIN/MAX.
+	static constexpr int kSubLinkEmitterCount = 4;
+	struct SubLinkAxisLimit {
+		bool enabled = false;
+		int minDeg = 0;
+		int maxDeg = 180;
+	};
+	struct SubLinkEmitter {
+		bool enabled = false;
+		SubLinkEmitterType type = SubLinkEmitterType::None;
+		float3 offset{ 0, 0, 0 }; // Rest mesh-local position, world units.
+		int pitchDeg = 0;
+		int yawDeg = 0;
+	};
 	// Runtime-only authoring data. Offsets are particle-local world units.
 	struct SubLinkSlot {
 		bool enabled = false;
@@ -697,6 +724,12 @@ private:
 		float3 meshRotationDeg{ 0.0f, 0.0f, 0.0f }; // pitch, yaw, roll
 		int rotationIncrementIndex = 0;
 		ObjectRotationMode meshRotationAxis = ObjectRotationMode::Pitch;
+		std::array<SubLinkAxisLimit, 3> axisLimits{}; // PITCH / YAW / ROLL
+		float slideMin = 0.0f;
+		float slideMax = 1.0f;
+		bool jointCommitted = false;
+		int selectedEmitter = 0;
+		std::array<SubLinkEmitter, kSubLinkEmitterCount> emitters{};
 	};
 	static constexpr float kSubLinkOffsetStep = 0.001f;
 	std::array<SubLinkSlot, kSubLinkSlotCount> m_subLinkSlots{{ SubLinkSlot{ true }, {}, {}, {} }};

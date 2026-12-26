@@ -167,6 +167,12 @@ public:
 		float scale = 1.0f;
 	};
 
+	struct SubLinkEmitterPreview {
+		float3 positionOffset{ 0, 0, 0 };
+		float3 direction{ 0, 0, 1 };
+		float3 color{ 1, 1, 1 };
+		bool selected = false;
+	};
 	bool uploadStaticMesh(const vitru::StaticParticleAsset& asset, ParticleMesh& mesh);
 	void displayVolumeReference(const ParticleMesh& mesh, float theta, float phi, float zs,
 		const glm::vec3& offset, const glm::vec3& railEnd, bool showRail);
@@ -273,7 +279,9 @@ public:
 		const float3* jointOffset = nullptr,
 		const float3* meshOffset = nullptr,
 		const SubLinkMeshPreview* attachments = nullptr,
-		size_t attachmentCount = 0
+		size_t attachmentCount = 0,
+		const SubLinkEmitterPreview* emitters = nullptr,
+		size_t emitterCount = 0
 	);
 
 	// Displays the currently loaded StaticParticleAsset inside the

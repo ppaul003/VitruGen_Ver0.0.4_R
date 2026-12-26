@@ -1113,7 +1113,7 @@ void ViewPort::drawSubLayerPresentation(const WorkspacePresentation& presentatio
 		glEnd();
 	};
 
-	auto drawSubRow = [&](float y, const WorkspacePanelRow& row) {
+	auto drawSubRow = [&](float y, const WorkspacePanelRow& row, void* font = GLUT_BITMAP_HELVETICA_18) {
 		
 		if (row.selected) {
 
@@ -1123,7 +1123,7 @@ void ViewPort::drawSubLayerPresentation(const WorkspacePresentation& presentatio
 				labelX - 22.0f,
 				y,
 				">",
-				GLUT_BITMAP_HELVETICA_18
+				font
 			);
 		}
 		else {
@@ -1156,15 +1156,14 @@ void ViewPort::drawSubLayerPresentation(const WorkspacePresentation& presentatio
 			labelX,
 			y,
 			line.c_str(),
-			GLUT_BITMAP_HELVETICA_18
+			font
 		);
 	};
 
 	auto drawExplicitTitle = [&](float y,
-		const WorkspacePanelSection& section) {
+		const WorkspacePanelSection& section, void* font = GLUT_BITMAP_HELVETICA_18) {
 		glColor4f(0.85f, 0.95f, 1.0f, alpha);
-		drawText2D(sectionX, y, section.heading.c_str(),
-			GLUT_BITMAP_HELVETICA_18);
+		drawText2D(sectionX, y, section.heading.c_str(), font);
 	};
 
 	auto drawNote = [&](float y, const string& note) {
@@ -1220,15 +1219,16 @@ void ViewPort::drawSubLayerPresentation(const WorkspacePresentation& presentatio
 		if (!presentation.sections.empty())
 			units += 0.75f * static_cast<float>(presentation.sections.size() - 1);
 		const float step = std::clamp((footer - top - 16.0f) / (std::max)(11.0f, units), 0.0f, 40.0f);
+		void* font = step < 22.0f ? GLUT_BITMAP_HELVETICA_12 : GLUT_BITMAP_HELVETICA_18;
 		float y = top;
 		drawDivider(y);
 		for (size_t i = 0; i < presentation.sections.size(); ++i) {
 			const auto& section = presentation.sections[i];
 			y += step;
-			drawExplicitTitle(y, section);
+			drawExplicitTitle(y, section, font);
 			for (const auto& row : section.rows) {
 				y += step;
-				drawSubRow(y, row);
+				drawSubRow(y, row, font);
 			}
 			if (i + 1 < presentation.sections.size()) {
 				y += step * 0.75f;
