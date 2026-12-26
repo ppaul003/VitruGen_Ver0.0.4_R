@@ -12,6 +12,7 @@
 #include <GL/freeglut.h>
 #include <algorithm>
 #include <string>
+#include <vector>
 
 #include "WorkspacePresentation.h"
 
@@ -45,7 +46,13 @@ public:
 		std::string promptText;
 		std::string inputText;
 		std::string confirmText;
-		std::vector<std::string> selectionLines;
+		struct AssetRow {
+			std::string name;
+			std::string source;
+			std::string status;
+			std::string manifest;
+		};
+		std::vector<AssetRow> assets;
 
 		int selectedIndex = 0;
 	};
@@ -104,6 +111,9 @@ public:
 	// =========================================================
 	int getWidth() const { return m_windowWidth; }
 	int getHeight() const { return m_windowHeight; }
+	int subLayerPanelExtent() const {
+		return static_cast<int>((m_margin + m_panelWidth) * m_subLayerPanelSlide);
+	}
 	float getAspect() const;
 
 	void updateSubLayerPanelAnimation(bool visible);
@@ -113,7 +123,7 @@ private:
 	// =========================================================
 	// GENERIC INTERNAL HELPERS
 	// =========================================================
-	static int clampPositive(int value) { return std::max(1, value); }
+	static int clampPositive(int value) { return (std::max)(1, value); }
 	void updatePanelAnimation(bool visible);
 
 	// ---------------------------------------------------------
@@ -157,7 +167,10 @@ private:
 	float panelOffsetX() const;
 	float panelX(float x) const { return x + panelOffsetX(); }
 
+	void drawReferenceAction(WorkspaceReferenceAction action);
 	void drawObjExportPanel(const ObjExportPanelData& data);
+	void drawAssetList(const ObjExportPanelData& data,
+		float left, float top, float right, float bottom);
 
 private:
 	// =========================================================

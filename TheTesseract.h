@@ -96,6 +96,14 @@ public:
 	MarchingCubes* singleParticleMarchingCubes() const;
 	bool prepareSingleParticleMarchingCubesExport();
 	void activateSingleParticleExportedMeshRender();
+	bool referenceControlsActive() const {
+		return m_activeWorkspace == &m_singleParticleWorkspace &&
+			m_singleParticleWorkspace.referenceControlsActive();
+	}
+	bool finishReferencePick(const vitru::StaticParticleAsset* asset) {
+		return m_activeWorkspace == &m_singleParticleWorkspace &&
+			m_singleParticleWorkspace.finishReferencePick(asset);
+	}
 	bool singleParticleHasCommittedGeometry() const;
 	float singleParticleRadius() const;
 	void activateLoadedSingleParticleBase(bool editableVolumeRestored);

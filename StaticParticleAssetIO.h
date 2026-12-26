@@ -39,6 +39,13 @@ bool writeStaticParticleMtl(
 	const std::filesystem::path& mtlPath,
 	std::string* error = nullptr);
 
+// Read and validate a detached asset. No repository mutation, file output or GL calls.
+// A consumer can inspect the mesh and optional native SDF before deciding what to install.
+bool readStaticParticleSource(
+	const std::filesystem::path& manifestPath,
+	StaticParticleAsset& output,
+	StaticAssetOperationReport& report);
+
 bool loadStaticParticleBundle(
 	const std::filesystem::path& manifestPath,
 	StaticParticleAsset& output,

@@ -8,6 +8,7 @@
 #include <string>
 
 #include "Camera.h"
+#include "ViewPort.h"
 #include "TheArbiter.h"
 #include "kernel.h"
 #include "marchingCubes.h"
@@ -97,8 +98,160 @@ namespace {
 		MenuResetOffset = 260,
 		MenuToggleInjectionMode,
 		MenuCommitBrushBase,
-		MenuMirrorBase = 270
+		MenuMirrorBase = 270,
+		MenuSubLinkSlotBase = 280, // 280..283: LINK_00..LINK_03
+		MenuToSubLink = 284,
+		MenuCreateSubLink,
+		MenuDeleteSubLink,
+		MenuEditSubLink
 	};
+}
+
+struct SingleParticleWorkspace::ReferenceModel {
+	EuclidRenderer::ParticleMesh mesh;
+	std::string name;
+};
+
+void SingleParticleWorkspace::resetComparison() {
+	m_compareStage = CompareStage::Idle;
+	m_candidate = {};
+	m_reference = {};
+	if (m_pendingHostRequest == HostRequest::LoadReference)
+		m_pendingHostRequest = HostRequest::None;
+}
+
+const SingleParticleWorkspace::Comparison& SingleParticleWorkspace::comparison() const {
+	return (m_compareStage == CompareStage::Idle || m_compareStage == CompareStage::ChooseAction)
+		? m_reference : m_candidate;
+}
+
+bool SingleParticleWorkspace::referenceControlsActive() const {
+	return m_subLayer == SubLayer::VolumeRender && m_assemblyNode == AssemblyNode::Preview &&
+		(m_compareStage != CompareStage::Idle ||
+			(m_subLayerPanelOpen && m_activePanelItem == PREVIEW_LIST_REFERENCE));
+}
+
+bool SingleParticleWorkspace::showingReference() const {
+	return m_subLayer == SubLayer::VolumeRender && m_assemblyNode == AssemblyNode::Preview &&
+		m_compareStage != CompareStage::Voxel && m_compareStage != CompareStage::Picker &&
+		comparison().model != nullptr;
+}
+
+bool SingleParticleWorkspace::allowsInputRepeat(const WorkspaceInputEvent& input) const {
+	return (m_compareStage == CompareStage::Scale || m_compareStage == CompareStage::Distance) &&
+		(input.action == WorkspaceInputAction::Previous || input.action == WorkspaceInputAction::Next);
+}
+
+bool SingleParticleWorkspace::finishReferencePick(const vitru::StaticParticleAsset* asset) {
+	if (m_compareStage != CompareStage::Picker || !referenceControlsActive()) return false;
+	if (!asset) {
+		m_compareStage = CompareStage::Voxel;
+		return true;
+	}
+	auto model = std::make_shared<ReferenceModel>();
+	if (!m_renderer || !m_renderer->uploadStaticMesh(*asset, model->mesh)) return false;
+	model->name = asset->name;
+	m_candidate.model = std::move(model);
+	m_compareStage = CompareStage::Preview;
+	return true;
+}
+
+void SingleParticleWorkspace::handleComparison(WorkspaceInputAction action) {
+	using Action = WorkspaceInputAction;
+	const bool back = action == Action::Back;
+	const bool accept = action == Action::Activate;
+	const int step = action == Action::Previous ? 1 : action == Action::Next ? -1 : 0;
+	const auto openPicker = [this]() {
+		m_candidate.model.reset();
+		m_compareStage = CompareStage::Picker;
+		m_pendingHostRequest = HostRequest::LoadReference;
+	};
+
+	switch (m_compareStage) {
+	case CompareStage::Idle:
+		m_clearReferenceSelected = false;
+		m_compareStage = CompareStage::ChooseAction;
+		break;
+	case CompareStage::ChooseAction:
+		if (back) m_compareStage = CompareStage::Idle;
+		else if (action == Action::Decrease || action == Action::Increase)
+			m_clearReferenceSelected = !m_clearReferenceSelected;
+		else if (accept) {
+			if (m_clearReferenceSelected) {
+				resetComparison();
+				break;
+			}
+			// Keep the confirmed reference only for rollback. Start a fresh placement.
+			m_candidate = {};
+			m_candidate.voxel = hasInjectionVoxelSelected() ? m_injectionVoxel : InjectionVoxel::Voxel121;
+			m_compareStage = CompareStage::Voxel;
+		}
+		break;
+	case CompareStage::Voxel:
+		if (back) {
+			m_candidate = {};
+			m_compareStage = CompareStage::ChooseAction;
+		}
+		else if (accept) openPicker();
+		else if (action == Action::Decrease || action == Action::Increase) {
+			// CLEAR has its own action. Only cycle through usable directions here.
+			do {
+				m_candidate.voxel = cycleEnum(m_candidate.voxel, static_cast<int>(InjectionVoxel::Count),
+					action == Action::Increase ? 1 : -1);
+			} while (m_candidate.voxel == InjectionVoxel::None);
+		}
+		break;
+	case CompareStage::Picker:
+		break; // The host owns input until finishReferencePick.
+	case CompareStage::Preview:
+		if (back) openPicker();
+		else if (action == Action::Toggle) {
+			m_beforeAdjustment = m_candidate.workingScale;
+			m_compareStage = CompareStage::Scale;
+			m_subLayerPanelOpen = false;
+		}
+		else if (accept) {
+			m_beforeAdjustment = m_candidate.rail;
+			m_compareStage = CompareStage::Distance;
+		}
+		break;
+	case CompareStage::Scale:
+		if (step) {
+			const int ticks = static_cast<int>(std::round(m_candidate.workingScale * 20)) + step;
+			m_candidate.workingScale = std::clamp(ticks, 2, 80) / 20.0f;
+		}
+		else if (back || action == Action::Toggle || accept) {
+			if (back) m_candidate.workingScale = m_beforeAdjustment;
+			m_subLayerPanelOpen = true;
+			m_compareStage = CompareStage::Preview;
+		}
+		break;
+	case CompareStage::Distance:
+		if (step) {
+			const int ticks = static_cast<int>(std::round(m_candidate.rail * 100)) + step;
+			m_candidate.rail = std::clamp(ticks, 0, 100) / 100.0f;
+		}
+		else if (back) {
+			m_candidate.rail = m_beforeAdjustment;
+			m_compareStage = CompareStage::Preview;
+		}
+		else if (accept) {
+			m_reference = std::move(m_candidate);
+			m_candidate = {};
+			m_compareStage = CompareStage::Idle;
+		}
+		break;
+	}
+}
+
+void SingleParticleWorkspace::drawReference(const WorkspaceFrameContext& frame) {
+	const auto& current = comparison();
+	const auto& direction = kInjectionDirections[static_cast<int>(current.voxel)];
+	const glm::vec3 railEnd(direction.x * m_volumeSize.x,
+		direction.y * m_volumeSize.y, direction.z * m_volumeSize.z);
+	m_renderer->displayVolumeReference(current.model->mesh, frame.thetaRad, frame.phiRad,
+		frame.volumeRenderZs, railEnd * (1.0f - current.rail), railEnd,
+		m_compareStage == CompareStage::Distance);
 }
 
 SingleParticleWorkspace::SingleParticleWorkspace() = default;
@@ -107,6 +260,7 @@ SingleParticleWorkspace::~SingleParticleWorkspace() {
 }
 
 void SingleParticleWorkspace::shutdown() {
+	resetComparison();
 	releaseCadResources();
 	m_particleSystem.reset();
 	m_singleParticleSystem = nullptr;
@@ -119,6 +273,8 @@ void SingleParticleWorkspace::shutdown() {
 
 void SingleParticleWorkspace::activateLoadedStaticParticleBase(
 	bool editableVolumeRestored) {
+	resetComparison();
+	resetSubLinkSlots();
 	m_authoringSource = AuthoringSource::LoadedStaticMesh;
 	m_loadedStaticMeshHasEditableVolume = editableVolumeRestored;
 	m_particleRenderMode = ParticleRenderMode::Mesh;
@@ -175,6 +331,7 @@ void SingleParticleWorkspace::enter(WorkspaceServices& services) {
 }
 
 void SingleParticleWorkspace::exit(WorkspaceServices& services) {
+	resetComparison();
 	m_entered = false;
 	if (services.renderer) services.renderer->setParticleHighlighted(false);
 }
@@ -203,7 +360,8 @@ void SingleParticleWorkspace::render(
 
 	const bool referenceOrShape = services.arbiter &&
 		services.arbiter->isActiveWorkspace() &&
-		(m_subLayer == SubLayer::Reference || m_subLayer == SubLayer::ShapeEdit);
+		(m_subLayer == SubLayer::Reference || m_subLayer == SubLayer::ShapeEdit ||
+		 m_subLayer == SubLayer::SubLinkEdit);
 
 	// ---------------------------------------------------------
 	// LAYER 1
@@ -221,36 +379,63 @@ void SingleParticleWorkspace::render(
 		(m_subLayer == SubLayer::VolumeRender ||
 			m_subLayer == SubLayer::MarchingCubes)) {
 
+		// Keep the color quad, depth plane, reference and guides in one viewport.
+		// Pull the comparison camera back without changing either model's units
+		// or the user's zoom in the editing and marching cubes workspaces.
+		const bool comparing = showingReference() || m_compareStage == CompareStage::Voxel;
+		WorkspaceFrameContext view = frame;
+		glPushAttrib(GL_VIEWPORT_BIT);
+		if (comparing) {
+			view.volumeRenderZs *= 1.55f;
+			const int panel = services.viewport ? services.viewport->subLayerPanelExtent() : 0;
+			const int shiftX = (std::min)(panel / 2, frame.viewportWidth / 3);
+			const int shiftY = -(std::min)(90, frame.viewportHeight / 10);
+			glViewport(shiftX, shiftY, frame.viewportWidth, frame.viewportHeight);
+			// Fill the margins outside the shifted volume texture with its clear color.
+			glPushAttrib(GL_COLOR_BUFFER_BIT);
+			glClearColor(64.0f / 255, 0, 128.0f / 255, 0);
+			glClear(GL_COLOR_BUFFER_BIT);
+			glPopAttrib();
+		}
+		else glViewport(0, 0, frame.viewportWidth, frame.viewportHeight);
+
 		if (initializePixelBuffer(frame.viewportWidth, frame.viewportHeight)) {
 			const int method = m_subLayer == SubLayer::MarchingCubes ? 3 : 2;
-			renderSPVolumeToPBO(
+			const bool ready = renderSPVolumeToPBO(
 				*this,
 				method,
 				frame.viewportWidth,
 				frame.viewportHeight,
 				frame.thetaRad,
 				frame.phiRad,
-				frame.volumeRenderZs,
+				view.volumeRenderZs,
 				0.0f,
 				0.0f);
-			renderSPVolumeTexture();
+			if (ready) {
+				renderSPVolumeTexture();
+				if (showingReference()) drawReference(view);
+			}
 		}
 
 		if (m_subLayer == SubLayer::VolumeRender) {
 			renderSPVolumeInjectionVoxelPreview(
-				*this, frame.thetaRad, frame.phiRad, frame.volumeRenderZs);
-			renderSPVolumeInjectionEditTargetPreview(
-				*this, frame.thetaRad, frame.phiRad, frame.volumeRenderZs);
+				*this, frame.thetaRad, frame.phiRad, view.volumeRenderZs);
+			if (!comparing)
+				renderSPVolumeInjectionEditTargetPreview(
+					*this, frame.thetaRad, frame.phiRad, view.volumeRenderZs);
 			if (m_assemblyNode == AssemblyNode::OffsetObject)
 				renderSPVolumeOffsetGrid(
-					*this, frame.thetaRad, frame.phiRad, frame.volumeRenderZs);
+					*this, frame.thetaRad, frame.phiRad, view.volumeRenderZs);
 		}
 		else if (m_marchingCubes && m_marchingCubes->hasTriangleData()) {
 			m_marchingCubes->renderWireframe(
-				frame.thetaRad, frame.phiRad, frame.volumeRenderZs);
+				frame.thetaRad, frame.phiRad, view.volumeRenderZs);
 		}
 
-		renderSPVolumeOrientationAxes(*this, frame.thetaRad, frame.phiRad);
+		// An axis-aligned rail would otherwise be hidden by the RGB axis on top.
+		if (m_compareStage != CompareStage::Distance)
+			renderSPVolumeOrientationAxes(*this, frame.thetaRad, frame.phiRad);
+		glPopAttrib();
 		return;
 	}
 
@@ -264,11 +449,13 @@ void SingleParticleWorkspace::render(
 	const bool fillBounds = m_meshBoundMode == MeshBoundMode::Fill;
 	const bool wireframe = m_displayMode == DisplayMode::Wireframe;
 	const bool showCollision = m_displayMode == DisplayMode::RenderAndCollision;
-	const bool showCage = m_subLayer == SubLayer::ShapeEdit && m_renderCageVisible;
+	const bool showCage = (m_subLayer == SubLayer::ShapeEdit ||
+		m_subLayer == SubLayer::SubLinkEdit) && m_renderCageVisible;
 
 	renderer.setParticleHighlighted(
 		m_selectedParticle &&
-		(m_subLayer == SubLayer::Reference || m_subLayer == SubLayer::ShapeEdit));
+		(m_subLayer == SubLayer::Reference || m_subLayer == SubLayer::ShapeEdit ||
+		 m_subLayer == SubLayer::SubLinkEdit));
 
 	renderer.displayParticleWorkspace(
 		frame.thetaRad,
@@ -292,6 +479,18 @@ bool SingleParticleWorkspace::handleInput(
 	WorkspaceServices& services) {
 
 	if (!services.arbiter) return false;
+
+	// Capture Q, TAB and E here, before Back, panel navigation or direct MC shortcuts.
+	if (m_compareStage != CompareStage::Idle && services.arbiter->isActiveWorkspace()) {
+		if (input.action == WorkspaceInputAction::PointerMove ||
+			input.action == WorkspaceInputAction::PointerDown ||
+			input.action == WorkspaceInputAction::PointerUp ||
+			input.action == WorkspaceInputAction::ZoomIn ||
+			input.action == WorkspaceInputAction::ZoomOut) return false;
+		handleComparison(input.action);
+		updateCameraIntent(services);
+		return true;
+	}
 
 	if (input.action == WorkspaceInputAction::Back) {
 		backOneLayer(services);
@@ -457,7 +656,7 @@ bool SingleParticleWorkspace::handleLayer3Input(
 			return true;
 		}
 		// GOLD deliberately does not auto-advance ShapeEdit with E.
-		if (m_subLayer == SubLayer::ShapeEdit) return true;
+		if (m_subLayer == SubLayer::ShapeEdit || m_subLayer == SubLayer::SubLinkEdit) return true;
 		if (m_subLayer == SubLayer::VolumeRender) {
 			if (m_assemblyNode == AssemblyNode::Preview)
 				enterMarchingCubes(services);
@@ -702,7 +901,7 @@ void SingleParticleWorkspace::backOneLayer(WorkspaceServices& services) {
 
 		m_activePanelItem = 0;
 	}
-	else if (m_subLayer == SubLayer::VolumeRender) {
+	else if (m_subLayer == SubLayer::VolumeRender || m_subLayer == SubLayer::SubLinkEdit) {
 		m_subLayer = SubLayer::ShapeEdit;
 		m_subLayerPanelOpen = true;
 		m_activePanelItem = 0;
@@ -786,6 +985,8 @@ void SingleParticleWorkspace::updateCameraIntent(WorkspaceServices& services) co
 }
 
 void SingleParticleWorkspace::resetRuntimeTraversal() {
+	resetComparison();
+	resetSubLinkSlots();
 	m_subLayer = SubLayer::Reference;
 	m_activePanelItem = 0;
 	m_selectionArmed = false;
@@ -832,9 +1033,10 @@ void SingleParticleWorkspace::toggleSubLayerPanel() {
 
 int SingleParticleWorkspace::activePanelItemCount() const {
 	if (m_subLayer == SubLayer::Reference) return 4;
-	if (m_subLayer == SubLayer::ShapeEdit) return 6;
+	if (m_subLayer == SubLayer::ShapeEdit) return 7;
+	if (m_subLayer == SubLayer::SubLinkEdit) return 6;
 	if (m_subLayer == SubLayer::MarchingCubes) return 5;
-	if (m_assemblyNode == AssemblyNode::Preview) return 4;
+	if (m_assemblyNode == AssemblyNode::Preview) return 5;
 	if (m_assemblyNode == AssemblyNode::ApplyToBase) return 3;
 	if (m_assemblyNode == AssemblyNode::EditObject) {
 		if (!hasInjectionVoxelSelected()) return 4;
@@ -870,6 +1072,13 @@ void SingleParticleWorkspace::adjustSubLayerPanelItem(
 			break;
 		case 3: m_renderCageVisible = !m_renderCageVisible; break;
 		default: break;
+		}
+		return;
+	}
+	if (m_subLayer == SubLayer::SubLinkEdit) {
+		if (m_activePanelItem == 0 && direction != 0) {
+			const int step = direction < 0 ? -1 : 1;
+			m_selectedSubLink = (m_selectedSubLink + step + kSubLinkSlotCount) % kSubLinkSlotCount;
 		}
 		return;
 	}
@@ -942,12 +1151,19 @@ void SingleParticleWorkspace::activateSubLayerPanelItem(
 			markVolumeDirty();
 			updateCameraIntent(services);
 		}
-		else {
+		else if (m_activePanelItem == 5) {
+			enterSubLinkAuthoring(services);
+		}
+		else if (m_activePanelItem == 6) {
 			m_subLayer = SubLayer::Reference;
 			m_subLayerPanelOpen = true;
 			m_activePanelItem = 0;
 			updateCameraIntent(services);
 		}
+		return;
+	}
+	if (m_subLayer == SubLayer::SubLinkEdit) {
+		activateSubLinkPanelItem(m_activePanelItem, services);
 		return;
 	}
 	if (m_subLayer == SubLayer::MarchingCubes) {
@@ -969,12 +1185,15 @@ void SingleParticleWorkspace::activateSubLayerPanelItem(
 
 	switch (m_assemblyNode) {
 	case AssemblyNode::Preview:
-		if (m_activePanelItem == 1) {
+		if (m_activePanelItem == PREVIEW_LIST_REFERENCE)
+			handleComparison(WorkspaceInputAction::Activate);
+		else if (m_activePanelItem == 2) {
 			m_assemblyNode = AssemblyNode::EditObject;
 			m_activePanelItem = 0;
 			markVolumeDirty();
 		}
-		else if (m_activePanelItem == 2) enterMarchingCubes(services);
+		else if (m_activePanelItem == 3) enterMarchingCubes(services);
+		else if (m_activePanelItem == 4) backOneLayer(services);
 		break;
 	case AssemblyNode::EditObject:
 		if (hasInjectionVoxelSelected()) {
@@ -1032,13 +1251,13 @@ void SingleParticleWorkspace::activateSubLayerPanelItem(
 			if (commitSPWorkingVolume(*this)) finalizeCommittedBase();
 		}
 		else if (m_activePanelItem == 1) {
-			m_assemblyNode = AssemblyNode::OffsetObject;
-			m_activePanelItem = 0;
-		}
-		else {
 			m_assemblyNode = AssemblyNode::Preview;
 			m_activePanelItem = 0;
 			markVolumeDirty();
+		}
+		else if (m_activePanelItem == 2) {
+			m_assemblyNode = AssemblyNode::OffsetObject;
+			m_activePanelItem = 0;
 		}
 		break;
 	default: break;
@@ -1095,8 +1314,68 @@ bool SingleParticleWorkspace::handleVolumeDirectInput(
 	return false;
 }
 
+const char* SingleParticleWorkspace::subLinkName(int slot) const {
+	static const char* names[kSubLinkSlotCount] = {
+		"LINK_00", "LINK_01", "LINK_02", "LINK_03"
+	};
+	return names[slot];
+}
+
+void SingleParticleWorkspace::resetSubLinkSlots() {
+	m_subLinkNode = SubLinkNode::Preview;
+	m_selectedSubLink = 0;
+	m_subLinkSlots = { true, false, false, false };
+}
+
+void SingleParticleWorkspace::enterSubLinkAuthoring(WorkspaceServices& services) {
+	m_subLayer = SubLayer::SubLinkEdit;
+	m_subLinkNode = SubLinkNode::Preview;
+	m_subLayerPanelOpen = true;
+	m_activePanelItem = 0;
+	updateCameraIntent(services);
+}
+
+void SingleParticleWorkspace::activateSubLinkPanelItem(int item, WorkspaceServices& services) {
+	switch (item) {
+	case 0:
+		m_selectedSubLink = (m_selectedSubLink + 1) % kSubLinkSlotCount;
+		break;
+	case 1:
+		m_subLinkSlots[m_selectedSubLink] = true;
+		break;
+	case 2:
+		m_subLinkSlots[m_selectedSubLink] = false;
+		break;
+	case 3:
+		std::printf(m_subLinkSlots[m_selectedSubLink]
+			? "[SingleParticleWorkspace] SUB-LINK Node_1 reserved.\n"
+			: "[SingleParticleWorkspace] Create selected SUB-LINK first.\n");
+		break;
+	case 4:
+		std::printf("[SingleParticleWorkspace] SUB-LINK SUB-LAYER_3 reserved.\n");
+		break;
+	case 5:
+		m_subLayer = SubLayer::ShapeEdit;
+		m_subLayerPanelOpen = true;
+		m_activePanelItem = 0;
+		updateCameraIntent(services);
+		break;
+	default: break;
+	}
+}
+
 void SingleParticleWorkspace::enterMarchingCubes(WorkspaceServices& services) {
-	if (!extractMarchingCubesMesh()) return;
+	m_meshPreviewError.clear();
+	if (!extractMarchingCubesMesh()) {
+		// Keep the current volume editable and explain the failure even with TAB hidden.
+		if (!m_marchingCubes || !m_dWorkingVolume)
+			m_meshPreviewError = "MC unavailable. Check CAD initialization in the console.";
+		else if (m_marchingCubes->getActiveVoxelCount() == 0)
+			m_meshPreviewError = "No surface found. Choose Edit Object and check the shape and offset.";
+		else
+			m_meshPreviewError = "Mesh extraction failed. Check the console for details.";
+		return;
+	}
 	m_subLayer = SubLayer::MarchingCubes;
 	m_subLayerPanelOpen = true;
 	m_activePanelItem = 0;
@@ -1225,8 +1504,9 @@ void SingleParticleWorkspace::releaseCadResources() {
 
 bool SingleParticleWorkspace::initializePixelBuffer(int width, int height) {
 	if (width <= 0 || height <= 0 || !m_renderer) return false;
-	if (m_pbo && m_tex && m_pboWidth == width && m_pboHeight == height)
-		return true;
+	const bool depth = showingReference();
+	if (m_pbo && m_tex && m_cudaPboResource && m_pboWidth == width && m_pboHeight == height &&
+		(!depth || m_pboHasDepth)) return true;
 
 	releasePixelBuffer();
 
@@ -1235,7 +1515,7 @@ bool SingleParticleWorkspace::initializePixelBuffer(int width, int height) {
 	glBufferData(
 		GL_PIXEL_UNPACK_BUFFER,
 		static_cast<std::size_t>(width) *
-		static_cast<std::size_t>(height) * sizeof(GLubyte) * 4u,
+		static_cast<std::size_t>(height) * (sizeof(uchar4) + (depth ? sizeof(float) : 0u)),
 		nullptr,
 		GL_STREAM_DRAW);
 	glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
@@ -1250,6 +1530,7 @@ bool SingleParticleWorkspace::initializePixelBuffer(int width, int height) {
 	m_cudaPboResourceSlot = &m_cudaPboResource;
 	m_renderer->attachPixelBuffer(m_pbo);
 	m_renderer->attachTexture(m_tex);
+	m_pboHasDepth = depth;
 	m_pboWidth = width;
 	m_pboHeight = height;
 	return m_cudaPboResource != nullptr;
@@ -1272,6 +1553,7 @@ void SingleParticleWorkspace::releasePixelBuffer() {
 		m_renderer->attachPixelBuffer(0);
 		m_renderer->attachTexture(0);
 	}
+	m_pboHasDepth = false;
 	m_pboWidth = 0;
 	m_pboHeight = 0;
 }
@@ -1362,7 +1644,26 @@ WorkspaceMenuPresentation SingleParticleWorkspace::buildMenu() const {
 		add(selected("Off", !m_renderCageVisible), MenuCageBase);
 		divider();
 		add("* Mesh / Volume Preview and Edit", MenuToVolume);
+		add("* Sub-Link Preview and Edit", MenuToSubLink);
 		add("* Return to Collision Setup", MenuToReference);
+	}
+	else if (m_subLayer == SubLayer::SubLinkEdit) {
+		add("- Sub-Layer 2: SUB-LINK Node 0", 0, false);
+		divider();
+		add("Select SUB-LINK:", 0, false);
+		for (int i = 0; i < kSubLinkSlotCount; ++i) {
+			std::string label = std::string(i == m_selectedSubLink ? "* " : "  ") +
+				subLinkName(i) + (m_subLinkSlots[i] ? " [ENABLED]" : " [NONE]");
+			add(label, MenuSubLinkSlotBase + i);
+		}
+		divider();
+		add("Configure Selected SUB-LINK:", 0, false);
+		add("  Create SUB-LINK", MenuCreateSubLink);
+		add("  Delete SUB-LINK", MenuDeleteSubLink);
+		divider();
+		add("Next SUB-LINK Node:", 0, false);
+		add("  Edit SUB-LINK Node Offset", MenuEditSubLink, m_subLinkSlots[m_selectedSubLink]);
+		return menu; // EuclidEngine appends divider and Quit (esc).
 	}
 	else if (m_subLayer == SubLayer::MarchingCubes) {
 		add("- Sub-Layer 3: Marching Cubes", 0, false);
@@ -1383,6 +1684,11 @@ WorkspaceMenuPresentation SingleParticleWorkspace::buildMenu() const {
 		const bool editingBrush = injection && isEditingInjectionVoxel1();
 
 		if (m_assemblyNode == AssemblyNode::Preview) {
+			if (m_compareStage != CompareStage::Idle) {
+				add("- Compare / Preview Models", 0, false);
+				add("* Back (Q)", MenuBack);
+				return menu;
+			}
 			add("- Sub-Layer 2: Preview Object", 0, false);
 			divider();
 			add("Next Assembly Node:", 0, false);
@@ -1509,6 +1815,8 @@ WorkspaceMenuPresentation SingleParticleWorkspace::buildMenu() const {
 bool SingleParticleWorkspace::handleMenuCommand(
 	int command,
 	WorkspaceServices& services) {
+	if (m_compareStage != CompareStage::Idle && command != MenuBack && command != MenuTogglePanel)
+		return false;
 	const bool volume = m_subLayer == SubLayer::VolumeRender;
 	const bool injection = hasInjectionVoxelSelected();
 	const bool editingBrush = injection && isEditingInjectionVoxel1();
@@ -1560,6 +1868,22 @@ bool SingleParticleWorkspace::handleMenuCommand(
 		m_subLayer = SubLayer::ShapeEdit;
 		m_subLayerPanelOpen = true;
 		m_activePanelItem = 0;
+	}
+	else if (command == MenuToSubLink && m_subLayer == SubLayer::ShapeEdit && m_selectedParticle) {
+		enterSubLinkAuthoring(services);
+	}
+	else if (m_subLayer == SubLayer::SubLinkEdit &&
+		command >= MenuSubLinkSlotBase && command < MenuSubLinkSlotBase + kSubLinkSlotCount) {
+		m_selectedSubLink = command - MenuSubLinkSlotBase;
+	}
+	else if (m_subLayer == SubLayer::SubLinkEdit && command == MenuCreateSubLink) {
+		activateSubLinkPanelItem(1, services);
+	}
+	else if (m_subLayer == SubLayer::SubLinkEdit && command == MenuDeleteSubLink) {
+		activateSubLinkPanelItem(2, services);
+	}
+	else if (m_subLayer == SubLayer::SubLinkEdit && command == MenuEditSubLink) {
+		activateSubLinkPanelItem(3, services);
 	}
 	else if (command == MenuToVolume &&
 		(m_subLayer == SubLayer::ShapeEdit || m_subLayer == SubLayer::MarchingCubes)) {
@@ -1760,7 +2084,7 @@ WorkspacePresentation SingleParticleWorkspace::buildLayer3Presentation() const {
 	p.layerLabel = "LAYER 3 -> SIMULATION RUN (SINGLE_PARTICLE)";
 	p.panelLayout = WorkspacePanelLayout::SubLayer;
 	p.subLayerLabel = subLayerName();
-	if (m_subLayer == SubLayer::VolumeRender)
+	if (m_subLayer == SubLayer::VolumeRender || m_subLayer == SubLayer::SubLinkEdit)
 		p.subLayerLabel = "SUB-LAYER_2 PANEL";
 	else if (m_subLayer == SubLayer::MarchingCubes) {
 		p.subLayerLabel = "SUB-LAYER_3 PANEL";
@@ -1799,6 +2123,19 @@ WorkspacePresentation SingleParticleWorkspace::buildLayer3Presentation() const {
 			? "W/S: Select    A/D: Change value    E: Activate    TAB: Hide"
 			: "TAB: Show rendering setup panel";
 		p.footerLine2 = "Q: Back";
+	}
+	else if (m_subLayer == SubLayer::SubLinkEdit) {
+		// Same four-star node rail as mesh assembly; independent node state.
+		p.nodeTrack.visible = true;
+		p.nodeTrack.activeNode = static_cast<int>(m_subLinkNode);
+		p.nodeTrack.nodeCount = static_cast<int>(SubLinkNode::Count);
+		p.nodeTrack.activeNodeLabel = "Node_0: Preview SUB-LINK";
+		appendSubLinkPanel(p);
+		p.statusLine = p.nodeTrack.activeNodeLabel;
+		p.footerLine1 = m_subLayerPanelOpen
+			? "W/S: Select    A/D: Select link    E: Activate    TAB: Hide"
+			: "TAB: Show panel    RMB: Menu";
+		p.footerLine2 = "Q: Render setup";
 	}
 	else if (m_subLayer == SubLayer::MarchingCubes) {
 		// Keep semantic contents alive while the panel slides out.
@@ -1985,8 +2322,32 @@ void SingleParticleWorkspace::appendShapePanel(WorkspacePresentation& p) const {
 	traversal.heading = "Next / Prev Sub-Layer:";
 	traversal.rows.push_back(makeRow("[5]: MESH / VOLUME PREVIEW AND EDIT", "",
 		m_activePanelItem == 4));
-	traversal.rows.push_back(makeRow("[6]: RETURN TO COLLISION SETUP", "",
+	traversal.rows.push_back(makeRow("[6]: SUB-LINK PREVIEW AND EDIT", "",
 		m_activePanelItem == 5));
+	traversal.rows.push_back(makeRow("[7]: RETURN TO COLLISION SET UP", "",
+		m_activePanelItem == 6));
+	p.sections.push_back(traversal);
+}
+
+void SingleParticleWorkspace::appendSubLinkPanel(WorkspacePresentation& p) const {
+	p.subLayerPanelLayout = WorkspaceSubLayerPanelLayout::SubLinkPreview;
+
+	WorkspacePanelSection config;
+	config.heading = "Sub-Link Configuration:";
+	config.rows.push_back(makeRow("[1]: SELECT SUB-LINK", subLinkName(m_selectedSubLink), m_activePanelItem == 0));
+	config.rows.push_back(makeRow("[2]: CREATE SUB-LINK", "", m_activePanelItem == 1));
+	config.rows.push_back(makeRow("[3]: DELETE SUB-LINK", "", m_activePanelItem == 2));
+	p.sections.push_back(config);
+
+	WorkspacePanelSection nextNode;
+	nextNode.heading = "Next-Node:";
+	nextNode.rows.push_back(makeRow("[4]: EDIT SELECTED SUB-LINK", "", m_activePanelItem == 3));
+	p.sections.push_back(nextNode);
+
+	WorkspacePanelSection traversal;
+	traversal.heading = "Next/Previous Sub-Layer:";
+	traversal.rows.push_back(makeRow("[5]: PREVIEW/SAVE SUB-LINK ASSEMBLY", "", m_activePanelItem == 4));
+	traversal.rows.push_back(makeRow("[6]: RENDER SETUP", "", m_activePanelItem == 5));
 	p.sections.push_back(traversal);
 }
 
@@ -2003,9 +2364,8 @@ void SingleParticleWorkspace::appendVolumePanel(WorkspacePresentation& p) const 
 			const uint3 grid = m_marchingCubes->getGridSize();
 			const unsigned int active = m_marchingCubes->getActiveVoxelCount();
 			const unsigned int total = m_marchingCubes->getNumVoxels();
-			const unsigned int vertices = m_marchingCubes->getTotalVertexCount();
-			const unsigned int triangles =
-				m_marchingCubes->getGeneratedTriangleCount();
+			// Save and OBJ export both use the indexed mesh after UV seam splits.
+			const auto& mesh = m_marchingCubes->getCanonicalMesh();
 			const double percent = total > 0
 				? 100.0 * static_cast<double>(active) /
 					static_cast<double>(total)
@@ -2018,10 +2378,10 @@ void SingleParticleWorkspace::appendVolumePanel(WorkspacePresentation& p) const 
 				active, total, percent);
 			report.rows.push_back(makeInfoRow("Active cells:", value));
 			std::snprintf(value, sizeof(value),
-				"%u vertices    |    %u triangles", vertices, triangles);
+				"%zu vertices    |    %zu triangles", mesh.positions.size(), mesh.triangleCount());
 			report.rows.push_back(makeInfoRow("Output:", value));
 			const bool meshReady = m_marchingCubes->hasTriangleData();
-			const bool hasSurface = active > 0 && vertices > 0;
+			const bool hasSurface = active > 0 && m_marchingCubes->getTotalVertexCount() > 0;
 			report.rows.push_back(makeInfoRow("STATUS:",
 				meshReady ? "TRIANGLE MESH READY"
 				: hasSurface ? "CLASSIFIED / EXTRACTION INCOMPLETE"
@@ -2063,6 +2423,8 @@ void SingleParticleWorkspace::appendVolumePanel(WorkspacePresentation& p) const 
 	if (m_assemblyNode == AssemblyNode::Preview) {
 		p.subLayerPanelLayout =
 			WorkspaceSubLayerPanelLayout::AssemblyPreview;
+		if (m_compareStage == CompareStage::ChooseAction)
+			p.referenceAction = m_clearReferenceSelected ? WorkspaceReferenceAction::Clear : WorkspaceReferenceAction::Load;
 
 		WorkspacePanelSection injection;
 		injection.heading = "Volume Injection:";
@@ -2070,18 +2432,37 @@ void SingleParticleWorkspace::appendVolumePanel(WorkspacePresentation& p) const 
 			injectionVoxelName(), m_activePanelItem == 0));
 		p.sections.push_back(injection);
 
+		const auto& current = comparison();
+		WorkspacePanelSection compare;
+		compare.heading = "Compare / Preview Models:";
+		char rail[24];
+		std::snprintf(rail, sizeof(rail), " [ %.3f ]", current.rail);
+		const std::string label = std::string("[2]: LOAD VOXEL { ") + voxelName(current.voxel) +
+			" }" + (current.voxel == InjectionVoxel::None ? " [ --- ]" : rail);
+		compare.rows.push_back(makeRow(label, "", m_activePanelItem == PREVIEW_LIST_REFERENCE));
+		if (showingReference()) {
+			char scale[80];
+			std::snprintf(scale, sizeof(scale), "WORKING SCALE: %.2fx     REFERENCE: 1.00x     %s",
+				current.workingScale, m_compareStage == CompareStage::Distance ? "ADJUST RAIL" : "PREVIEW ACTIVE");
+			compare.notes.push_back("MODEL: " + current.model->name);
+			compare.notes.push_back(scale);
+		}
+		else if (m_compareStage == CompareStage::Voxel) {
+			compare.notes.push_back("Choose a reference voxel.");
+		}
+		else compare.notes.push_back(m_compareStage == CompareStage::Picker ?
+			"Select a saved model" : "NO REFERENCE MODEL LOADED");
+		p.sections.push_back(compare);
+
 		WorkspacePanelSection nextNode;
 		nextNode.heading = "Next Node:";
-		nextNode.rows.push_back(makeRow("[2]: EDIT OBJECT", "",
-			m_activePanelItem == 1));
+		nextNode.rows.push_back(makeRow("[3]: EDIT OBJECT", "", m_activePanelItem == 2));
 		p.sections.push_back(nextNode);
 
 		WorkspacePanelSection traversal;
 		traversal.heading = "Next / Previous Sub-Layer:";
-		traversal.rows.push_back(makeRow("[3]: RUN MC_MODE", "",
-			m_activePanelItem == 2));
-		traversal.rows.push_back(makeRow("[4]: RENDER SETUP", "",
-			m_activePanelItem == 3));
+		traversal.rows.push_back(makeRow("[4]: RUN MC_MODE", "", m_activePanelItem == 3));
+		traversal.rows.push_back(makeRow("[5]: RENDER SETUP", "", m_activePanelItem == 4));
 		p.sections.push_back(traversal);
 		return;
 	}
@@ -2251,7 +2632,7 @@ void SingleParticleWorkspace::appendVolumePanel(WorkspacePresentation& p) const 
 			WorkspacePanelSection rail;
 			rail.heading = "Injection Rail:";
 			char railValue[32];
-			std::snprintf(railValue, sizeof(railValue), "%.2f", m_injectionRailT);
+			std::snprintf(railValue, sizeof(railValue), "%.3f", m_injectionRailT);
 			rail.rows.push_back(makeRow("[4]: Injection Vector", railValue,
 				m_activePanelItem == 3));
 			p.sections.push_back(rail);
@@ -2290,9 +2671,9 @@ void SingleParticleWorkspace::appendVolumePanel(WorkspacePresentation& p) const 
 	WorkspacePanelSection traversal;
 	traversal.heading = "Next/Prev Node:";
 	traversal.rows.push_back(makeRow("[2]: Preview Object", "",
-		m_activePanelItem == 2));
-	traversal.rows.push_back(makeRow("[3]: Offset Object", "",
 		m_activePanelItem == 1));
+	traversal.rows.push_back(makeRow("[3]: Offset Object", "",
+		m_activePanelItem == 2));
 	p.sections.push_back(traversal);
 }
 
@@ -2320,6 +2701,7 @@ const char* SingleParticleWorkspace::subLayerName() const {
 	switch (m_subLayer) {
 	case SubLayer::ShapeEdit: return "SUB-LAYER_1 -> RENDERING SETUP";
 	case SubLayer::VolumeRender: return "SUB-LAYER_2 -> MESH / VOLUME PREVIEW AND EDIT";
+	case SubLayer::SubLinkEdit: return "SUB-LAYER_2 -> SUB-LINK PREVIEW AND EDIT";
 	case SubLayer::MarchingCubes: return "SUB-LAYER_3 -> MARCHING CUBES";
 	default: return "SUB-LAYER_0 -> COLLISION SETUP";
 	}
@@ -2351,6 +2733,10 @@ const char* SingleParticleWorkspace::volumePrimitiveName() const {
 }
 
 const char* SingleParticleWorkspace::injectionVoxelName() const {
+	return voxelName(m_injectionVoxel);
+}
+
+const char* SingleParticleWorkspace::voxelName(InjectionVoxel voxel) {
 	static const char* names[] = {
 		"NONE", "VOXEL_211", "VOXEL_121", "VOXEL_011", "VOXEL_112",
 		"VOXEL_101", "VOXEL_110", "VOXEL_120", "VOXEL_221", "VOXEL_122",
@@ -2359,7 +2745,7 @@ const char* SingleParticleWorkspace::injectionVoxelName() const {
 		"VOXEL_020", "VOXEL_220", "VOXEL_002", "VOXEL_200", "VOXEL_022",
 		"VOXEL_222", "VOXEL_000"
 	};
-	const int value = static_cast<int>(m_injectionVoxel);
+	const int value = static_cast<int>(voxel);
 	return value >= 0 && value < static_cast<int>(InjectionVoxel::Count)
 		? names[value] : "NONE";
 }
@@ -2375,6 +2761,9 @@ const char* SingleParticleWorkspace::runtimeSubLayerName() const {
 
 	case SubLayer::VolumeRender:
 		return "SUB_LAYER_2 MESH / VOLUME PREVIEW AND EDIT";
+
+	case SubLayer::SubLinkEdit:
+		return "SUB_LAYER_2 SUB-LINK NODE_0";
 
 	case SubLayer::MarchingCubes:
 		return "SUB_LAYER_3 MARCHING CUBES";
@@ -2456,11 +2845,22 @@ const char* SingleParticleWorkspace::overlapStatusName(OverlapPreviewStatus stat
 }
 
 string SingleParticleWorkspace::buildRuntimeObjectLine() const {
+	if (m_subLayer == SubLayer::SubLinkEdit) {
+		return std::string("OBJECT: SINGLE_PARTICLE | SUB-LINK: ") +
+			subLinkName(m_selectedSubLink) + (m_subLinkSlots[m_selectedSubLink] ? " [ENABLED]" : " [NONE]");
+	}
 	if (m_subLayer != SubLayer::VolumeRender) {
 		return "OBJECT: SINGLE_PARTICLE";
 	}
 
 	char line[512];
+	if (showingReference()) {
+		const auto& current = comparison();
+		std::snprintf(line, sizeof(line),
+			"WORKING SCALE: %.2fx | REFERENCE: %.38s (1.00x) | %s | RAIL %.3f",
+			current.workingScale, current.model->name.c_str(), voxelName(current.voxel), current.rail);
+		return line;
+	}
 
 	const VolumeObjectState& state =
 		getActiveVolumeState();
@@ -2538,6 +2938,15 @@ string SingleParticleWorkspace::buildRuntimeObjectLine() const {
 }
 
 string SingleParticleWorkspace::buildRuntimeHelpLine() const {
+	switch (m_compareStage) {
+	case CompareStage::ChooseAction: return "A/D: Select    E: Confirm    Q: Cancel";
+	case CompareStage::Voxel: return "A/D: Select voxel    E: Browse models    Q: Load / Clear";
+	case CompareStage::Picker: return "W/S: Select model    E: Preview    Q: Voxel selection";
+	case CompareStage::Preview: return "TAB: Scale working object    E: Adjust distance    Q: Model list";
+	case CompareStage::Scale: return "W/S: Scale working object (preview only)    TAB: Show panel    Q: Undo scale";
+	case CompareStage::Distance: return "W/S: Closer / farther    E: Finish    Q: Undo distance";
+	default: break;
+	}
 	if (m_subLayer == SubLayer::Reference) {
 
 		if (m_subLayerPanelOpen) {
@@ -2589,19 +2998,42 @@ string SingleParticleWorkspace::buildRuntimeHelpLine() const {
 			"Q: Collision setup";
 	}
 
-	if (m_subLayer == SubLayer::VolumeRender) {
-
-		return
-			"TAB: Toggle sub-layer panel    "
-			"E: Advance    "
-			"Q: Back    "
-			"RMB: Menu";
+	if (m_subLayer == SubLayer::SubLinkEdit) {
+		if (!m_subLayerPanelOpen)
+			return "TAB: Show sub-link panel    RMB: Menu    Q: Render setup";
+		if (m_activePanelItem == 3)
+			return m_subLinkSlots[m_selectedSubLink]
+				? "SUB-LINK NODE_1 RESERVED    W/S: Select    Q: Back"
+				: "CREATE SELECTED SUB-LINK FIRST    W/S: Select    Q: Back";
+		if (m_activePanelItem == 4)
+			return "SUB-LINK SUB-LAYER_3 RESERVED    W/S: Select    Q: Back";
+		return "W/S: Select    A/D: Select link    E: Activate    TAB: Hide    Q: Back    RMB: Menu";
 	}
 
-	return
-		"E: Advance sub-layer    "
-		"Q: Back    "
-		"RMB: Menu";
+	if (m_subLayer == SubLayer::VolumeRender) {
+		if (referenceControlsActive())
+			return "W/S: Select    E: Set up comparison    TAB: Hide    Q: Back";
+		if (m_assemblyNode == AssemblyNode::Preview && !m_meshPreviewError.empty())
+			return m_meshPreviewError + (m_subLayerPanelOpen ? "" : "    TAB: Show panel");
+		if (m_subLayerPanelOpen)
+			return "W/S: Select    A/D: Change    E: Activate    TAB: Hide    Q: Back    RMB: Menu";
+		switch (m_assemblyNode) {
+		case AssemblyNode::Preview:
+			return "E: Run Marching Cubes    TAB: Show panel    Q: Render setup    RMB: Menu";
+		case AssemblyNode::EditObject:
+			return "W/S: Scale (1-4)    A/D: Rotate (5-7)    E: Offset    TAB: Panel    Q: Back";
+		case AssemblyNode::OffsetObject:
+			return "W/S: Move on " + std::string(offsetVectorName()) +
+				"    E: Apply setup    TAB: Panel    Q: Edit    RMB: Menu";
+		case AssemblyNode::ApplyToBase:
+			return "E: Commit to base    TAB: Show panel    Q: Offset    RMB: Menu";
+		default: break;
+		}
+	}
+
+	return m_subLayerPanelOpen
+		? "W/S: Select    E: Activate    TAB: Hide    Q: Preview    RMB: Menu"
+		: "E: Collision setup    TAB: Save / Export panel    Q: Preview    RMB: Menu";
 }
 
 int SingleParticleWorkspace::rotationIncrementDegrees() const {
@@ -3156,6 +3588,12 @@ void SingleParticleWorkspace::renderSPVolumeInjectionVoxelPreview(
 	float phiRad,
 	float zs) {
 	if (!m_renderer) return;
+	if (m_compareStage == CompareStage::Voxel) {
+		const auto& d = kInjectionDirections[static_cast<int>(m_candidate.voxel)];
+		m_renderer->displayVolumeInjectionVoxelPreview(thetaRad, phiRad, zs,
+			m_volumeSize.x, 0.60f, d.x, d.y, d.z);
+		return;
+	}
 	const bool selected = workspace.isVolumeRenderSubLayer() &&
 		workspace.getVolumeAssemblyNode() == VOLUME_NODE_PREVIEW &&
 		workspace.isSubLayerPanelOpen() &&
@@ -3691,9 +4129,12 @@ bool SingleParticleWorkspace::renderSPVolumeToPBO(
 	if (standaloneCut) {
 		mainR = 0.05f; mainG = 0.28f; mainB = 1.0f;
 	}
+	const bool compare = m_pboHasDepth && showingReference();
+	float* depth = compare
+		? reinterpret_cast<float*>(output + static_cast<size_t>(viewportW) * viewportH) : nullptr;
 	kernelLauncher(output, m_dWorkingVolume, viewportW, viewportH,
 		m_volumeSize, renderMethod, zs, thetaRad, phiRad, threshold,
-		sliceDistance, mainR, mainG, mainB);
+		sliceDistance, mainR, mainG, mainB, depth, compare ? comparison().workingScale : 1.0f);
 
 	if (twoPass) {
 		float brushR = 1.0f, brushG = 0.0f, brushB = 0.0f;

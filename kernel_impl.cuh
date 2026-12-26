@@ -1062,7 +1062,8 @@ uchar4 rayCastShader(
 	float dist,
 	float tintR,
 	float tintG,
-	float tintB) {
+	float tintB,
+	float* hitFraction = nullptr) {
 
 	uchar4 shade = make_uchar4(96, 0, 192, 0);
 
@@ -1104,6 +1105,7 @@ uchar4 rayCastShader(
 		float gradLen = length(grad);
 
 		if (gradLen > 1.0e-6f) {
+			if (hitFraction) *hitFraction = t;
 			float intensity =
 				-dot(normalize(boxRay.d), grad / gradLen);
 
@@ -1703,7 +1705,8 @@ void renderKernel(
 	int3 volSize, int method,
 	float zs, float theta, float phi,
 	float threshold, float dist,
-	float tintR, float tintG, float tintB) {
+	float tintR, float tintG, float tintB,
+	float* windowDepth, float previewScale) {
 
 	const uint c = blockIdx.x * blockDim.x + threadIdx.x;
 	const uint r = blockIdx.y * blockDim.y + threadIdx.y;
@@ -1722,9 +1725,13 @@ void renderKernel(
 		? make_uchar4(8, 4, 24, 0)
 		: make_uchar4(64, 0, 128, 0);
 
-	float3 source = { 0.f, 0.f, zs };
+	// Scale the working object for comparison in camera space only.
+	// Neither the working SDF nor the exportable MC geometry is resampled.
+	float3 source = { 0.f, 0.f, zs / previewScale };
 
 	float3 dir = makePerspectiveRayDir(c, r, w, h, fovY);
+	const float forward = -dir.z;
+	float hitFraction = -1.0f;
 
 	// apply viewing transformation: here rotate about y-axis
 	source = xRotate(source, -phi);
@@ -1783,7 +1790,8 @@ void renderKernel(
 				threshold,
 				tintR,
 				tintG,
-				tintB
+				tintB,
+				windowDepth ? &hitFraction : nullptr
 			);
 		}
 		else if (method == 3) {
@@ -1815,6 +1823,16 @@ void renderKernel(
 	}
 
 	d_out[i] = shade;
+	if (windowDepth) {
+		// Match displayVolumeReference's gluPerspective (near 1, far 2000).
+		// Reverse rows because the PBO color texture is drawn top-down.
+		float depth = 1.0f;
+		if (hitFraction >= 0.0f) {
+			const float eyeZ = (t0 + hitFraction * (t1 - t0)) * forward * previewScale;
+			depth = __saturatef((2000.0f / 1999.0f) * (1.0f - 1.0f / fmaxf(eyeZ, 1.0f)));
+		}
+		windowDepth[c + (h - 1 - r) * w] = depth;
+	}
 }
 
 __global__

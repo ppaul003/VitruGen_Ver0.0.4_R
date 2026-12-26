@@ -2629,8 +2629,8 @@ void EuclidRenderer::displayTextureMapStaticParticlePreview(
     // Cache the actual projected mesh triangles for the Layer 3
     // reference-selection gate. Picking follows the rendered target rather
     // than a hard-coded screen rectangle.
-    if (m_particleMeshMaxExtent > 0.0f &&
-        (m_particleMeshVerts.size() % 3u) == 0u) {
+    if (m_particleMesh.maxExtent > 0.0f &&
+        (m_particleMesh.vertices.size() % 3u) == 0u) {
         GLdouble modelView[16]{};
         GLdouble projection[16]{};
         GLint viewport[4]{};
@@ -2638,15 +2638,15 @@ void EuclidRenderer::displayTextureMapStaticParticlePreview(
         glGetDoublev(GL_PROJECTION_MATRIX, projection);
         glGetIntegerv(GL_VIEWPORT, viewport);
         const double scale = static_cast<double>(2.0f * previewRadius /
-            m_particleMeshMaxExtent);
-        m_textureMapPreviewScreenVertices.reserve(m_particleMeshVerts.size());
-        for (const vec3& vertex : m_particleMeshVerts) {
+            m_particleMesh.maxExtent);
+        m_textureMapPreviewScreenVertices.reserve(m_particleMesh.vertices.size());
+        for (const vec3& vertex : m_particleMesh.vertices) {
             const double localX = static_cast<double>(
-                vertex.x - m_particleMeshCenter.x) * scale;
+                vertex.x - m_particleMesh.center.x) * scale;
             const double localY = static_cast<double>(
-                vertex.y - m_particleMeshCenter.y) * scale;
+                vertex.y - m_particleMesh.center.y) * scale;
             const double localZ = static_cast<double>(
-                vertex.z - m_particleMeshCenter.z) * scale;
+                vertex.z - m_particleMesh.center.z) * scale;
             GLdouble windowX = 0.0;
             GLdouble windowY = 0.0;
             GLdouble windowZ = 0.0;
@@ -2796,8 +2796,8 @@ void EuclidRenderer::displayTextureMapPixelEditor(
     // Faint selected-face UV geometry derived from the currently loaded
     // StaticParticle mesh. This is an editor-only guide and never touches
     // the CPU texture buffer or saved output.
-    if (m_particleMeshUVs.size() == m_particleMeshVerts.size() &&
-        (m_particleMeshUVs.size() % 3u) == 0u) {
+    if (m_particleMesh.uvs.size() == m_particleMesh.vertices.size() &&
+        (m_particleMesh.uvs.size() % 3u) == 0u) {
 
         auto drawUvGeometry = [&](float width, float r, float g,
             float b, float alpha) {
@@ -2806,11 +2806,11 @@ void EuclidRenderer::displayTextureMapPixelEditor(
             glColor4f(r, g, b, alpha);
             glBegin(GL_LINES);
 
-            for (size_t i = 0u; i + 2u < m_particleMeshUVs.size(); i += 3u) {
+            for (size_t i = 0u; i + 2u < m_particleMesh.uvs.size(); i += 3u) {
 
                 const vec2 centroid =
-                    (m_particleMeshUVs[i] + m_particleMeshUVs[i + 1u] +
-                        m_particleMeshUVs[i + 2u]) / 3.0f;
+                    (m_particleMesh.uvs[i] + m_particleMesh.uvs[i + 1u] +
+                        m_particleMesh.uvs[i + 2u]) / 3.0f;
 
                 const int triangleColumn = (std::min)(2,(std::max)(0, static_cast<int>(floor(centroid.x * 3.0f))));
                 const int triangleRow = (std::min)(1,(std::max)(0, static_cast<int>(floor(centroid.y * 2.0f))));
@@ -2819,8 +2819,8 @@ void EuclidRenderer::displayTextureMapPixelEditor(
                     triangleRow != static_cast<int>(faceIndex / 3u)) continue;
 
                 for (int edgeIndex = 0; edgeIndex < 3; edgeIndex++) {
-                    const vec2& a = m_particleMeshUVs[i + static_cast<size_t>(edgeIndex)];
-                    const vec2& bPoint = m_particleMeshUVs[i + static_cast<size_t>((edgeIndex + 1) % 3)];
+                    const vec2& a = m_particleMesh.uvs[i + static_cast<size_t>(edgeIndex)];
+                    const vec2& bPoint = m_particleMesh.uvs[i + static_cast<size_t>((edgeIndex + 1) % 3)];
                     const float ax = (a.x - u0) / (u1 - u0);
                     const float ay = (a.y - v0) / (v1 - v0);
                     const float bx = (bPoint.x - u0) / (u1 - u0);
@@ -3541,67 +3541,71 @@ void EuclidRenderer::displayMarchingCubesTriangleWireFrame(
 }
 
 void EuclidRenderer::clearParticleMeshOBJ() {
-    if (m_particleMeshVBO) {
-        glDeleteBuffers(1, &m_particleMeshVBO);
-        m_particleMeshVBO = 0;
+    m_particleMesh.clear();
+}
+
+void EuclidRenderer::ParticleMesh::clear() {
+    if (vbo) {
+        glDeleteBuffers(1, &vbo);
+        vbo = 0;
     }
 
-    m_particleMeshVertexCount = 0;
+    vertexCount = 0;
 
-    m_particleMeshVerts.clear();
-    m_particleMeshNorms.clear();
-    m_particleMeshUVs.clear();
-    m_particleMeshDrawRanges.clear();
-    m_particleMeshMaterials.clear();
+    vertices.clear();
+    normals.clear();
+    uvs.clear();
+    ranges.clear();
+    materials.clear();
 
-    for (ParticleMeshTexture& texture : m_particleMeshTextures) {
+    for (ParticleMeshTexture& texture : textures) {
         if (texture.handle) glDeleteTextures(1, &texture.handle);
         texture.handle = 0;
     }
-    m_particleMeshTextures.clear();
-    if (m_particleMeshWhiteTexture) {
-        glDeleteTextures(1, &m_particleMeshWhiteTexture);
-        m_particleMeshWhiteTexture = 0;
+    textures.clear();
+    if (whiteTexture) {
+        glDeleteTextures(1, &whiteTexture);
+        whiteTexture = 0;
     }
 
-    m_particleMeshMin = vec3(0.0f);
-    m_particleMeshMax = vec3(0.0f);
-    m_particleMeshCenter = vec3(0.0f);
+    minimum = vec3(0.0f);
+    maximum = vec3(0.0f);
+    center = vec3(0.0f);
 
-    m_particleMeshMaxExtent = 1.0f;
-    m_particleMeshLoaded = false;
-    m_particleMeshPath.clear();
+    maxExtent = 1.0f;
+    loaded = false;
+    path.clear();
 }
 
-bool EuclidRenderer::uploadParticleMeshVBO() {
-    m_particleMeshVertexCount = 0;
+bool EuclidRenderer::uploadParticleMeshVBO(ParticleMesh& mesh) {
+    mesh.vertexCount = 0;
 
-    if (m_particleMeshVerts.empty()) return false;
+    if (mesh.vertices.empty()) return false;
 
 
-    if (m_particleMeshNorms.size() !=
-        m_particleMeshVerts.size()) {
+    if (mesh.normals.size() !=
+        mesh.vertices.size()) {
 
         printf(
             "[EuclidRenderer] OBJ VBO upload failed: "
             "position/normal count mismatch. "
             "positions=%zu normals=%zu\n",
-            m_particleMeshVerts.size(),
-            m_particleMeshNorms.size()
+            mesh.vertices.size(),
+            mesh.normals.size()
         );
 
         return false;
     }
 
     const bool uvsAvailable =
-        m_particleMeshUVs.size() == m_particleMeshVerts.size();
+        mesh.uvs.size() == mesh.vertices.size();
 
     vector<ParticleMeshVertex> packedVertices;
-    packedVertices.resize(m_particleMeshVerts.size());
+    packedVertices.resize(mesh.vertices.size());
 
-    for (size_t i = 0; i < m_particleMeshVerts.size(); i++) {
+    for (size_t i = 0; i < mesh.vertices.size(); i++) {
 
-        vec3 normal = m_particleMeshNorms[i];
+        vec3 normal = mesh.normals[i];
         const float normalLengthSquared = dot(normal, normal);
 
         if (normalLengthSquared > 1.0e-12f) {
@@ -3611,18 +3615,18 @@ bool EuclidRenderer::uploadParticleMeshVBO() {
             normal = vec3(0.0f, 1.0f, 0.0f);
         }
 
-        packedVertices[i].position = m_particleMeshVerts[i];
+        packedVertices[i].position = mesh.vertices[i];
         packedVertices[i].normal = normal;
         packedVertices[i].texcoord = uvsAvailable
-            ? m_particleMeshUVs[i]
+            ? mesh.uvs[i]
             : vec2(0.0f);
     }
 
-    if (!m_particleMeshVBO) {
-        glGenBuffers(1, &m_particleMeshVBO);
+    if (!mesh.vbo) {
+        glGenBuffers(1, &mesh.vbo);
     }
 
-    if (!m_particleMeshVBO) {
+    if (!mesh.vbo) {
         printf(
             "[EuclidRenderer] OBJ VBO upload failed: "
             "glGenBuffers returned zero.\n"
@@ -3640,7 +3644,7 @@ bool EuclidRenderer::uploadParticleMeshVBO() {
 
     glBindBuffer(
         GL_ARRAY_BUFFER,
-        m_particleMeshVBO
+        mesh.vbo
     );
 
     glBufferData(
@@ -3651,24 +3655,25 @@ bool EuclidRenderer::uploadParticleMeshVBO() {
         GL_STATIC_DRAW
     );
 
-    glBindBuffer(
-        GL_ARRAY_BUFFER,
-        static_cast<GLuint>(previousArrayBuffer)
-    );
+    GLint bytes = 0;
+    glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &bytes);
+    glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(previousArrayBuffer));
+    if (bytes <= 0 || static_cast<size_t>(bytes) != packedVertices.size() * sizeof(ParticleMeshVertex))
+        return false;
 
-    m_particleMeshVertexCount =
+    mesh.vertexCount =
         static_cast<GLsizei>(packedVertices.size());
 
     printf(
         "[EuclidRenderer] OBJ mesh uploaded: "
         "vbo=%u vertices=%d bytes=%zu\n",
-        static_cast<unsigned int>(m_particleMeshVBO),
-        static_cast<int>(m_particleMeshVertexCount),
+        static_cast<unsigned int>(mesh.vbo),
+        static_cast<int>(mesh.vertexCount),
         packedVertices.size() *
         sizeof(ParticleMeshVertex)
     );
 
-    return m_particleMeshVertexCount > 0;
+    return mesh.vertexCount > 0;
 }
 
 void EuclidRenderer::displayVolumeOrientationAxes(
@@ -3680,7 +3685,6 @@ void EuclidRenderer::displayVolumeOrientationAxes(
     float pitchDeg,
     float yawDeg,
     float rollDeg) {
-    glViewport(0, 0, m_window_w, m_window_h);
 
     glMatrixMode(GL_PROJECTION);
     glPushMatrix();
@@ -3740,6 +3744,67 @@ void EuclidRenderer::displayVolumeOrientationAxes(
     glMatrixMode(GL_MODELVIEW);
 }
 
+// The depth plane follows the RGBA plane in the mapped volume PBO. CUDA writes
+// bottom-up OpenGL window depth so intersecting parts occlude one another.
+void EuclidRenderer::displayVolumeReference(const ParticleMesh& mesh, float theta,
+    float phi, float zs, const vec3& offset, const vec3& railEnd, bool showRail) {
+    if (!m_pbo || !mesh.loaded || m_window_w <= 0 || m_window_h <= 0) return;
+    glPushAttrib(GL_ENABLE_BIT | GL_DEPTH_BUFFER_BIT | GL_CURRENT_BIT |
+        GL_LINE_BIT | GL_COLOR_BUFFER_BIT | GL_TRANSFORM_BIT);
+    glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
+    glUseProgram(0);
+    glDisable(GL_TEXTURE_2D);
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
+    glDepthFunc(GL_ALWAYS);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, m_pbo);
+    const size_t depthOffset = static_cast<size_t>(m_window_w) * m_window_h * sizeof(uchar4);
+    // GL_DEPTH_COMPONENT still generates fragments with the current raster
+    // color. Suppress those writes so the displayed SDF color stays intact.
+    glPushAttrib(GL_COLOR_BUFFER_BIT);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    GLint viewport[4];
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    glWindowPos2i(viewport[0], viewport[1]);
+    glDrawPixels(m_window_w, m_window_h, GL_DEPTH_COMPONENT, GL_FLOAT,
+        reinterpret_cast<const void*>(depthOffset));
+    glPopAttrib();
+    glPopClientAttrib();
+
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    gluPerspective(60.0, static_cast<double>(m_window_w) / m_window_h, 1.0, 2000.0);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadIdentity();
+    glTranslatef(0, 0, -zs);
+    glRotatef(glm::degrees(phi), 1, 0, 0);
+    glRotatef(glm::degrees(theta), 0, 1, 0);
+
+    // Native VSPA vertices already use the volume's units and authored origin.
+    drawMesh(mesh, offset, 1.0f, vec3(0.0f), make_float4(1, 1, 1, 1), false, false);
+    if (showRail) {
+        glDisable(GL_DEPTH_TEST);
+        glColor3f(1.0f, 0.84f, 0.24f);
+        glLineWidth(1.5f);
+        glBegin(GL_LINES);
+        glVertex3f(0, 0, 0);
+        glVertex3fv(glm::value_ptr(railEnd));
+        glEnd();
+        glPushAttrib(GL_POINT_BIT);
+        glPointSize(7.0f);
+        glBegin(GL_POINTS);
+        glVertex3fv(glm::value_ptr(offset));
+        glEnd();
+        glPopAttrib();
+    }
+    glPopMatrix();
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glPopAttrib();
+}
+
 void EuclidRenderer::displayVolumeInjectionVoxelPreview(
     float thetaRad, float phiRad, float zs,
     int volumeDim, float alphaScale,
@@ -3753,7 +3818,6 @@ void EuclidRenderer::displayVolumeInjectionVoxelPreview(
         injectionDy != 0 ||
         injectionDz != 0;
 
-    glViewport(0, 0, m_window_w, m_window_h);
     // ---------------------------------------------------------
     // Projection matching the existing volume overlays.
     // ---------------------------------------------------------
@@ -5139,19 +5203,19 @@ void EuclidRenderer::drawParticleSphere(
     glUseProgram(0);
 }
 
-void EuclidRenderer::computeParticleMeshBounds() {
-    if (m_particleMeshVerts.empty()) {
-        m_particleMeshMin = vec3(0.0f);
-        m_particleMeshMax = vec3(0.0f);
-        m_particleMeshCenter = vec3(0.0f);
-        m_particleMeshMaxExtent = 1.0f;
+void EuclidRenderer::computeParticleMeshBounds(ParticleMesh& mesh) {
+    if (mesh.vertices.empty()) {
+        mesh.minimum = vec3(0.0f);
+        mesh.maximum = vec3(0.0f);
+        mesh.center = vec3(0.0f);
+        mesh.maxExtent = 1.0f;
         return;
     }
 
-    vec3 mn = m_particleMeshVerts[0];
-    vec3 mx = m_particleMeshVerts[0];
+    vec3 mn = mesh.vertices[0];
+    vec3 mx = mesh.vertices[0];
 
-    for (const vec3& v : m_particleMeshVerts) {
+    for (const vec3& v : mesh.vertices) {
         mn.x = std::min(mn.x, v.x);
         mn.y = std::min(mn.y, v.y);
         mn.z = std::min(mn.z, v.z);
@@ -5161,13 +5225,13 @@ void EuclidRenderer::computeParticleMeshBounds() {
         mx.z = std::max(mx.z, v.z);
     }
 
-    m_particleMeshMin = mn;
-    m_particleMeshMax = mx;
-    m_particleMeshCenter = 0.5f * (mn + mx);
+    mesh.minimum = mn;
+    mesh.maximum = mx;
+    mesh.center = 0.5f * (mn + mx);
 
     const vec3 extent = mx - mn;
 
-    m_particleMeshMaxExtent = std::max(
+    mesh.maxExtent = std::max(
         0.000001f,
         std::max(extent.x, std::max(extent.y, extent.z))
     );
@@ -5364,8 +5428,25 @@ void EuclidRenderer::drawParticleMeshOBJ(
 
     if (!hasParticleMeshOBJ()) return;
     if (!m_meshProgram) return;
-    if (m_particleMeshMaxExtent <= 0.0f || p.radius <= 0.0f) return;
+    if (m_particleMesh.maxExtent <= 0.0f || p.radius <= 0.0f) return;
 
+    const float targetDiameter = 2.0f * p.radius;
+    const float fillScale = targetDiameter / m_particleMesh.maxExtent;
+
+    // DEFAULT preserves authored unit scale when it already fits, and only
+    // shrinks oversized meshes. FILL expands or shrinks uniformly until the
+    // longest authored dimension reaches the particle-bound cage.
+    const float meshScale = fillMeshBounds
+        ? fillScale
+        : std::min(1.0f, fillScale);
+
+    drawMesh(m_particleMesh, vec3(p.position.x, p.position.y, p.position.z),
+        meshScale, m_particleMesh.center, color, selected, wireframe);
+}
+
+void EuclidRenderer::drawMesh(const ParticleMesh& mesh, const vec3& position, float scale,
+    const vec3& pivot, const float4& color, bool selected, bool wireframe) {
+    if (!mesh.loaded || !mesh.vbo || !m_meshProgram) return;
     GLint oldProgram = 0;
 
     glGetIntegerv(
@@ -5399,38 +5480,10 @@ void EuclidRenderer::drawParticleMeshOBJ(
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-    const float targetDiameter = 2.0f * p.radius;
-    const float fillScale = targetDiameter / m_particleMeshMaxExtent;
-
-    // DEFAULT preserves authored unit scale when it already fits, and only
-    // shrinks oversized meshes. FILL expands or shrinks uniformly until the
-    // longest authored dimension reaches the particle-bound cage.
-    const float meshScale = fillMeshBounds
-        ? fillScale
-        : std::min(1.0f, fillScale);
-
     glPushMatrix();
-
-    // Attach the OBJ to the SINGLE_PARTICLE anchor.
-    glTranslatef(
-        p.position.x,
-        p.position.y,
-        p.position.z
-    );
-
-    glScalef(
-        meshScale,
-        meshScale,
-        meshScale
-    );
-
-    // Fit about the authored bounds center so both DEFAULT and FILL remain
-    // inside the cage centered on the particle anchor.
-    glTranslatef(
-        -m_particleMeshCenter.x,
-        -m_particleMeshCenter.y,
-        -m_particleMeshCenter.z
-    );
+    glTranslatef(position.x, position.y, position.z);
+    glScalef(scale, scale, scale);
+    glTranslatef(-pivot.x, -pivot.y, -pivot.z);
 
     glUseProgram(m_meshProgram);
 
@@ -5450,7 +5503,7 @@ void EuclidRenderer::drawParticleMeshOBJ(
     // Restore the fill after an unlit selection outline or wireframe pass.
     if (m_meshAmbientLocation >= 0) glUniform1f(m_meshAmbientLocation, 0.18f);
 
-    glBindBuffer(GL_ARRAY_BUFFER, m_particleMeshVBO);
+    glBindBuffer(GL_ARRAY_BUFFER, mesh.vbo);
 
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(ParticleMeshVertex),
@@ -5468,23 +5521,23 @@ void EuclidRenderer::drawParticleMeshOBJ(
     }
 
     auto findTextureHandle = [&](const std::string& id) {
-        for (const ParticleMeshTexture& texture : m_particleMeshTextures) {
+        for (const ParticleMeshTexture& texture : mesh.textures) {
             if (texture.id == id) return texture.handle;
         }
         return static_cast<GLuint>(0);
     };
 
     auto drawRanges = [&](bool selectionOverride) {
-        const bool ranged = !m_particleMeshDrawRanges.empty();
-        const size_t count = ranged ? m_particleMeshDrawRanges.size() : 1u;
+        const bool ranged = !mesh.ranges.empty();
+        const size_t count = ranged ? mesh.ranges.size() : 1u;
         for (size_t rangeIndex = 0; rangeIndex < count; ++rangeIndex) {
-            const ParticleMeshDrawRange fallback{ 0, m_particleMeshVertexCount, 0u };
+            const ParticleMeshDrawRange fallback{ 0, mesh.vertexCount, 0u };
             const ParticleMeshDrawRange& range = ranged
-                ? m_particleMeshDrawRanges[rangeIndex]
+                ? mesh.ranges[rangeIndex]
                 : fallback;
             const vitru::MaterialSlot* material =
-                range.materialIndex < m_particleMeshMaterials.size()
-                ? &m_particleMeshMaterials[range.materialIndex]
+                range.materialIndex < mesh.materials.size()
+                ? &mesh.materials[range.materialIndex]
                 : nullptr;
             GLuint textureHandle = material
                 ? findTextureHandle(material->baseColorTextureId)
@@ -5498,7 +5551,7 @@ void EuclidRenderer::drawParticleMeshOBJ(
                 m_meshTexcoordAttributeLocation >= 0 && !selectionOverride;
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D,
-                useTexture ? textureHandle : m_particleMeshWhiteTexture);
+                useTexture ? textureHandle : mesh.whiteTexture);
             if (m_meshUseTextureLocation >= 0)
                 glUniform1i(m_meshUseTextureLocation, useTexture ? 1 : 0);
             if (m_meshSamplerLocation >= 0)
@@ -5512,7 +5565,7 @@ void EuclidRenderer::drawParticleMeshOBJ(
                     material ? material->alphaCutoff : 0.5f);
             glActiveTexture(GL_TEXTURE1);
             glBindTexture(GL_TEXTURE_2D,
-                useEmissive ? emissiveHandle : m_particleMeshWhiteTexture);
+                useEmissive ? emissiveHandle : mesh.whiteTexture);
             if (m_meshEmissiveSamplerLocation >= 0)
                 glUniform1i(m_meshEmissiveSamplerLocation, 1);
             if (m_meshUseEmissiveLocation >= 0)
@@ -6311,7 +6364,6 @@ void EuclidRenderer::displayVolumeTexture() {
     const GLboolean blendWasEnabled = glIsEnabled(GL_BLEND);
     glDisable(GL_BLEND);
 
-    glViewport(0, 0, m_window_w, m_window_h);
 
     glMatrixMode(GL_PROJECTION);
     glPushMatrix();
@@ -6345,6 +6397,9 @@ void EuclidRenderer::displayVolumeTexture() {
 
     glEnable(GL_TEXTURE_2D);
 
+    // Overlay colors persist across frames. Do not tint the raycast texture.
+    glPushAttrib(GL_CURRENT_BIT);
+    glColor4f(1, 1, 1, 1);
     glBegin(GL_QUADS);
     glTexCoord2f(0.0f, 0.0f);
     glVertex2f(0.0f, 0.0f);
@@ -6358,6 +6413,7 @@ void EuclidRenderer::displayVolumeTexture() {
     glTexCoord2f(1.0f, 0.0f);
     glVertex2f(static_cast<float>(m_window_w), 0.0f);
     glEnd();
+    glPopAttrib();
 
     glDisable(GL_TEXTURE_2D);
 
@@ -6387,7 +6443,7 @@ bool EuclidRenderer::loadParticleMeshOBJ(const char* filename) {
         return false;
     }
 
-    if (m_particleMeshLoaded && m_particleMeshPath == filename) {
+    if (m_particleMesh.loaded && m_particleMesh.path == filename) {
         return true;
     }
 
@@ -6415,7 +6471,7 @@ bool EuclidRenderer::loadParticleMeshOBJ(const char* filename) {
                 }
             }
             if (loadParticleStaticAsset(imported)) {
-                m_particleMeshPath = filename;
+                m_particleMesh.path = filename;
                 return true;
             }
         }
@@ -6554,12 +6610,12 @@ bool EuclidRenderer::loadParticleMeshOBJ(const char* filename) {
     // Parsing succeeded. The old mesh can now be safely replaced.
     clearParticleMeshOBJ();
 
-    m_particleMeshVerts = move(outVerts);
-    m_particleMeshNorms = move(outNorms);
+    m_particleMesh.vertices = move(outVerts);
+    m_particleMesh.normals = move(outNorms);
 
-    computeParticleMeshBounds();
+    computeParticleMeshBounds(m_particleMesh);
 
-    if (!uploadParticleMeshVBO()) {
+    if (!uploadParticleMeshVBO(m_particleMesh)) {
         printf(
             "[EuclidRenderer] Mesh OBJ load failed: "
             "GPU upload failed for %s\n",
@@ -6570,9 +6626,9 @@ bool EuclidRenderer::loadParticleMeshOBJ(const char* filename) {
         return false;
     }
 
-    m_particleMeshPath = filename;
+    m_particleMesh.path = filename;
 
-    m_particleMeshLoaded = true;
+    m_particleMesh.loaded = true;
 
     printf(
         "[EuclidRenderer] Loaded particle mesh OBJ: "
@@ -6580,12 +6636,12 @@ bool EuclidRenderer::loadParticleMeshOBJ(const char* filename) {
         "maxExtent=%.6f\n",
         filename,
         static_cast<int>(
-            m_particleMeshVertexCount
+            m_particleMesh.vertexCount
             ),
         static_cast<int>(
-            m_particleMeshVertexCount / 3
+            m_particleMesh.vertexCount / 3
             ),
-        m_particleMeshMaxExtent
+        m_particleMesh.maxExtent
     );
 
     return true;
@@ -6593,6 +6649,11 @@ bool EuclidRenderer::loadParticleMeshOBJ(const char* filename) {
 
 bool EuclidRenderer::loadParticleStaticAsset(
     const vitru::StaticParticleAsset& asset) {
+    return uploadStaticMesh(asset, m_particleMesh);
+}
+
+bool EuclidRenderer::uploadStaticMesh(
+    const vitru::StaticParticleAsset& asset, ParticleMesh& mesh) {
 
     if (asset.mesh.empty() ||
         asset.mesh.normals.size() != asset.mesh.positions.size()) {
@@ -6626,15 +6687,15 @@ bool EuclidRenderer::loadParticleStaticAsset(
         }
     }
 
-    clearParticleMeshOBJ();
-    m_particleMeshVerts = move(outVerts);
-    m_particleMeshNorms = move(outNorms);
-    m_particleMeshUVs = move(outUVs);
-    m_particleMeshMaterials = asset.materials;
-    if (m_particleMeshMaterials.empty()) m_particleMeshMaterials.emplace_back();
+    mesh.clear();
+    mesh.vertices = move(outVerts);
+    mesh.normals = move(outNorms);
+    mesh.uvs = move(outUVs);
+    mesh.materials = asset.materials;
+    if (mesh.materials.empty()) mesh.materials.emplace_back();
 
     if (asset.submeshes.empty()) {
-        m_particleMeshDrawRanges.push_back({
+        mesh.ranges.push_back({
             0,
             static_cast<GLsizei>(asset.mesh.indices.size()),
             0u
@@ -6642,9 +6703,9 @@ bool EuclidRenderer::loadParticleStaticAsset(
     }
     else {
         for (const vitru::SubMesh& submesh : asset.submeshes) {
-            if (submesh.firstIndex + submesh.indexCount > asset.mesh.indices.size() ||
-                submesh.materialIndex >= m_particleMeshMaterials.size()) continue;
-            m_particleMeshDrawRanges.push_back({
+            if (static_cast<size_t>(submesh.firstIndex) + submesh.indexCount > asset.mesh.indices.size() ||
+                submesh.materialIndex >= mesh.materials.size()) continue;
+            mesh.ranges.push_back({
                 static_cast<GLint>(submesh.firstIndex),
                 static_cast<GLsizei>(submesh.indexCount),
                 submesh.materialIndex
@@ -6652,9 +6713,9 @@ bool EuclidRenderer::loadParticleStaticAsset(
         }
     }
 
-    computeParticleMeshBounds();
-    if (!uploadParticleMeshVBO()) {
-        clearParticleMeshOBJ();
+    computeParticleMeshBounds(mesh);
+    if (!uploadParticleMeshVBO(mesh)) {
+        mesh.clear();
         return false;
     }
 
@@ -6671,12 +6732,22 @@ bool EuclidRenderer::loadParticleStaticAsset(
             glTexImage2D(GL_TEXTURE_2D, 0, srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8,
                 static_cast<GLsizei>(width), static_cast<GLsizei>(height), 0,
                 GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            GLint actualWidth = 0;
+            glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &actualWidth);
             glBindTexture(GL_TEXTURE_2D, 0);
+            if (actualWidth != static_cast<GLint>(width)) {
+                glDeleteTextures(1, &handle);
+                handle = 0;
+                return false;
+            }
             return true;
     };
 
     const uint8_t white[4]{ 255u, 255u, 255u, 255u };
-    uploadTexture(m_particleMeshWhiteTexture, white, 1u, 1u, true);
+    if (!uploadTexture(mesh.whiteTexture, white, 1u, 1u, true)) {
+        mesh.clear();
+        return false;
+    }
     for (const vitru::TextureResource& texture : asset.textures) {
         if (texture.type != vitru::TextureType::Texture2D || !texture.loaded ||
             texture.channels != 4u || texture.width == 0u || texture.height == 0u ||
@@ -6686,15 +6757,19 @@ bool EuclidRenderer::loadParticleStaticAsset(
 
         if (uploadTexture(handle, texture.pixels.data(), texture.width, texture.height,
             texture.colorSpace == vitru::TextureColorSpace::SRGB)) {
-            m_particleMeshTextures.push_back({ texture.id, handle });
+            mesh.textures.push_back({ texture.id, handle });
+        }
+        else {
+            mesh.clear();
+            return false;
         }
     }
 
-    m_particleMeshLoaded = true;
+    mesh.loaded = true;
     printf("[EuclidRenderer] Loaded StaticParticleAsset: name=%s renderV=%d tris=%d ranges=%zu textures=%zu UV=%s\n",
-        asset.name.c_str(), static_cast<int>(m_particleMeshVertexCount),
-        static_cast<int>(m_particleMeshVertexCount / 3),
-        m_particleMeshDrawRanges.size(), m_particleMeshTextures.size(),
+        asset.name.c_str(), static_cast<int>(mesh.vertexCount),
+        static_cast<int>(mesh.vertexCount / 3),
+        mesh.ranges.size(), mesh.textures.size(),
         hasUVs ? "YES" : "NO");
     return true;
 }

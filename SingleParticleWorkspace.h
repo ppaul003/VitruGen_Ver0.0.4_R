@@ -2,7 +2,9 @@
 #define VITRUGEN_SINGLE_PARTICLE_WORKSPACE_H
 
 #include <GL/glew.h>
+#include <array>
 #include <memory>
+#include <string>
 #include <vector>
 #include <vector_types.h>
 
@@ -11,6 +13,7 @@
 class ParticleSystem;
 class MarchingCubes;
 class EuclidRenderer;
+namespace vitru { struct StaticParticleAsset; }
 struct cudaGraphicsResource;
 
 class SingleParticleWorkspace final : public IWorkspace {
@@ -20,7 +23,8 @@ public:
 		LoadStaticParticle, 
 		SaveStaticParticle,
 		SaveStaticParticleAs, 
-		ExportObj 
+		ExportObj,
+		LoadReference
 	};
 
 	enum class Layer1Item {
@@ -63,6 +67,7 @@ public:
 		ShapeEdit,
 		VolumeRender,
 		MarchingCubes,
+		SubLinkEdit,
 		Count
 	};
 
@@ -93,6 +98,14 @@ public:
 		EditObject,
 		OffsetObject,
 		ApplyToBase,
+		Count
+	};
+
+	enum class SubLinkNode {
+		Preview = 0,
+		JointOffset,
+		MeshAttachment,
+		ConfigureJoint,
 		Count
 	};
 
@@ -266,6 +279,7 @@ public:
 	static constexpr OffsetVector OFFSET_VECTOR_Y = OffsetVector::Y;
 	static constexpr OffsetVector OFFSET_VECTOR_Z = OffsetVector::Z;
 	static constexpr int PREVIEW_LIST_INJECTION_MODE = 0;
+	static constexpr int PREVIEW_LIST_REFERENCE = 1;
 	static constexpr int INJECTION_EDIT_LIST_TARGET = 0;
 	static constexpr int INJECTION_OFFSET_LIST_TARGET = 0;
 	static constexpr int INJECTION_OFFSET_LIST_RAIL = 3;
@@ -286,6 +300,10 @@ public:
 	WorkspaceMenuPresentation buildMenu() const override;
 
 	bool handleMenuCommand(int command, WorkspaceServices& services) override;
+
+	bool referenceControlsActive() const;
+	bool finishReferencePick(const vitru::StaticParticleAsset* asset);
+	bool allowsInputRepeat(const WorkspaceInputEvent& input) const override;
 
 	bool initialized() const { return m_initialized; }
 	bool entered() const { return m_entered; }
@@ -384,6 +402,28 @@ public:
 
 private:
 	
+	// A candidate is isolated until the last E. Q can restore the last placement
+	// without reading the previous asset again or mutating either authoring volume.
+	enum class CompareStage { Idle, ChooseAction, Voxel, Picker, Preview, Scale, Distance };
+	struct ReferenceModel;
+	struct Comparison {
+		std::shared_ptr<const ReferenceModel> model;
+		InjectionVoxel voxel = InjectionVoxel::None;
+		float rail = 0.0f;
+		float workingScale = 1.0f;
+	};
+	Comparison m_reference;
+	Comparison m_candidate;
+	CompareStage m_compareStage = CompareStage::Idle;
+	bool m_clearReferenceSelected = false;
+	float m_beforeAdjustment = 0.0f;
+	void resetComparison();
+	void handleComparison(WorkspaceInputAction action);
+	const Comparison& comparison() const;
+	bool showingReference() const;
+	void drawReference(const WorkspaceFrameContext& frame);
+	static const char* voxelName(InjectionVoxel voxel);
+
 	bool handleLayer1Input(const WorkspaceInputEvent& input, WorkspaceServices& services);
 	bool handleLayer2Input(const WorkspaceInputEvent& input, WorkspaceServices& services);
 	bool handleLayer3Input(const WorkspaceInputEvent& input, WorkspaceServices& services);
@@ -439,6 +479,11 @@ private:
 
 	void appendReferencePanel(WorkspacePresentation& presentation) const;
 	void appendShapePanel(WorkspacePresentation& presentation) const;
+	void appendSubLinkPanel(WorkspacePresentation& presentation) const;
+	void enterSubLinkAuthoring(WorkspaceServices& services);
+	void activateSubLinkPanelItem(int item, WorkspaceServices& services);
+	void resetSubLinkSlots();
+	const char* subLinkName(int slot) const;
 	void appendVolumePanel(WorkspacePresentation& presentation) const;
 
 	bool initializeCadResources();
@@ -446,7 +491,11 @@ private:
 	bool initializePixelBuffer(int width, int height);
 	void releasePixelBuffer();
 	bool extractMarchingCubesMesh();
-	void markVolumeDirty() { m_volumeDirty = true; m_volumeBoundarySensorReady = false; }
+	void markVolumeDirty() {
+		m_volumeDirty = true;
+		m_volumeBoundarySensorReady = false;
+		m_meshPreviewError.clear();
+	}
 	void regenerateSPVolumeField(const SingleParticleWorkspace& workspace);
 	bool commitSPWorkingVolume(const SingleParticleWorkspace& workspace);
 	bool commitSPInjectionBoolean(const SingleParticleWorkspace& workspace);
@@ -622,6 +671,12 @@ private:
 	bool m_subLayerPanelOpen = false;
 	int m_activePanelItem = 0;
 
+	// Sub-link editor state is independent of the mesh/volume assembly state.
+	static constexpr int kSubLinkSlotCount = 4;
+	SubLinkNode m_subLinkNode = SubLinkNode::Preview;
+	int m_selectedSubLink = 0;
+	std::array<bool, kSubLinkSlotCount> m_subLinkSlots{ true, false, false, false };
+
 	AssemblyNode m_assemblyNode = AssemblyNode::Preview;
 	VolumeObjectState m_volume0State;
 	VolumeObjectState m_volume1State;
@@ -639,6 +694,7 @@ private:
 	float m_injectionRailT = 0.0f;
 
 	std::unique_ptr<MarchingCubes> m_marchingCubes;
+	std::string m_meshPreviewError;
 	bool m_volumeDirty = true;
 	bool m_committedVolumeReady = false;
 	bool m_hasCommittedGeometry = false;
@@ -649,6 +705,7 @@ private:
 	int3 m_volumeSize{ 128, 128, 128 };
 	GLuint m_pbo = 0;
 	GLuint m_tex = 0;
+	bool m_pboHasDepth = false;
 	int m_pboWidth = 0;
 	int m_pboHeight = 0;
 	cudaGraphicsResource* m_cudaPboResource = nullptr;

@@ -99,7 +99,9 @@ extern "C" {
         float dist,
         float tintR,
         float tintG,
-        float tintB
+        float tintB,
+        float* windowDepth = nullptr,
+        float previewScale = 1.0f
     );
 
     void kernelOverlayLauncher(

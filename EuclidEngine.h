@@ -66,7 +66,8 @@ private:
 	enum class StaticAssetJobKind { 
 		None = 0, 
 		Save, 
-		Load 
+		Load,
+		Reference
 	};
 
 	enum class HostModalMode {
@@ -157,7 +158,7 @@ private:
 	bool isAnyHostModalActive() const;
 
 	// --- NAMED STATIC PARTICLE ASSET JOBS ---
-	void openStaticParticleLoadPanel();
+	void openStaticParticleLoadPanel(StaticAssetJobKind kind = StaticAssetJobKind::Load);
 	void openStaticParticleSaveAsPanel();
 	void openStaticParticleSaveConfirm(const std::string& displayName);
 	void beginStaticParticleAssetJob();
@@ -227,6 +228,7 @@ private:
 	bool m_staticAssetFutureActive = false;
 	int m_staticAssetLastSpinnerMs = 0;
 
+	std::filesystem::path m_lastReferenceManifest;
 	std::string m_pendingStaticAssetName;
 	std::vector<vitru::StaticAssetCatalogEntry> m_staticAssetCatalog;
 

@@ -33,7 +33,8 @@ enum class WorkspaceSubLayerPanelLayout {
 	AssemblyOffsetTargetVolume1,
 	AssemblyApply,
 	MarchingCubesReport,
-	TextureMapCompact
+	TextureMapCompact,
+	SubLinkPreview
 };
 
 struct WorkspacePanelRow {
@@ -96,6 +97,8 @@ struct WorkspaceSelectionCursorPresentation {
 	int y = 0;
 };
 
+enum class WorkspaceReferenceAction { Hidden, Load, Clear };
+
 struct WorkspacePresentation {
 	
 	bool panelVisible = false;
@@ -132,6 +135,7 @@ struct WorkspacePresentation {
 	WorkspaceSelectionCursorPresentation selectionCursor;
 
 	WorkspaceRuntimeStatus runtimeStatus;
+	WorkspaceReferenceAction referenceAction = WorkspaceReferenceAction::Hidden;
 };
 
 

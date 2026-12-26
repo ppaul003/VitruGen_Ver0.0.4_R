@@ -131,6 +131,38 @@ public:
 		GLuint handle = 0;
 	};
 
+	// Each mesh owns its GL objects. Create and release it on the GL thread.
+	class ParticleMesh {
+	public:
+		ParticleMesh() = default;
+		~ParticleMesh() { clear(); }
+		ParticleMesh(const ParticleMesh&) = delete;
+		ParticleMesh& operator=(const ParticleMesh&) = delete;
+
+	private:
+		friend class EuclidRenderer;
+		void clear();
+		bool loaded = false;
+		float maxExtent = 1.0f;
+		GLuint vbo = 0;
+		GLuint whiteTexture = 0;
+		GLsizei vertexCount = 0;
+		std::string path;
+		std::vector<glm::vec3> vertices;
+		std::vector<glm::vec3> normals;
+		std::vector<glm::vec2> uvs;
+		std::vector<ParticleMeshDrawRange> ranges;
+		std::vector<vitru::MaterialSlot> materials;
+		std::vector<ParticleMeshTexture> textures;
+		glm::vec3 minimum{ 0.0f };
+		glm::vec3 maximum{ 0.0f };
+		glm::vec3 center{ 0.0f };
+	};
+
+	bool uploadStaticMesh(const vitru::StaticParticleAsset& asset, ParticleMesh& mesh);
+	void displayVolumeReference(const ParticleMesh& mesh, float theta, float phi, float zs,
+		const glm::vec3& offset, const glm::vec3& railEnd, bool showRail);
+
 public:
 	EuclidRenderer();
 	~EuclidRenderer();
@@ -380,19 +412,19 @@ public:
 
 	GLuint getTexture() const { return m_tex; }
 	GLuint getPixelBuffer() const { return m_pbo; }
-	GLuint getParticleMeshVBO() const { return m_particleMeshVBO; }
+	GLuint getParticleMeshVBO() const { return m_particleMesh.vbo; }
 
-	GLsizei getParticleMeshVertexCount() const { return m_particleMeshVertexCount; }
+	GLsizei getParticleMeshVertexCount() const { return m_particleMesh.vertexCount; }
 
-	bool hasParticleMeshOBJ() const { return m_particleMeshLoaded && m_particleMeshVBO != 0 && m_particleMeshVertexCount > 0; }
+	bool hasParticleMeshOBJ() const { return m_particleMesh.loaded && m_particleMesh.vbo != 0 && m_particleMesh.vertexCount > 0; }
 	bool loadParticleMeshOBJ(const char* filename);
 	bool loadParticleStaticAsset(const vitru::StaticParticleAsset& asset);
 	bool particleIntersectsSlice(const ParticleProxy3D& p, int slice) const;
-	float getParticleMeshMaxExtent() const { return m_particleMeshMaxExtent; }
-	glm::vec3 getParticleMeshMin() const { return m_particleMeshMin; }
-	glm::vec3 getParticleMeshMax() const { return m_particleMeshMax; }
-	glm::vec3 getParticleMeshCenter() const { return m_particleMeshCenter; }
-	size_t getParticleMeshBufferBytes() const { return static_cast<size_t>(m_particleMeshVertexCount) * sizeof(ParticleMeshVertex); }
+	float getParticleMeshMaxExtent() const { return m_particleMesh.maxExtent; }
+	glm::vec3 getParticleMeshMin() const { return m_particleMesh.minimum; }
+	glm::vec3 getParticleMeshMax() const { return m_particleMesh.maximum; }
+	glm::vec3 getParticleMeshCenter() const { return m_particleMesh.center; }
+	size_t getParticleMeshBufferBytes() const { return static_cast<size_t>(m_particleMesh.vertexCount) * sizeof(ParticleMeshVertex); }
 
 	void drawParticleMeshOBJ(
 		const ParticleProxy3D&,
@@ -525,8 +557,10 @@ protected:
 	);
 
 	bool checkShader(GLuint shader, const char* label);
-	bool uploadParticleMeshVBO();
-	void computeParticleMeshBounds();
+	bool uploadParticleMeshVBO(ParticleMesh& mesh);
+	void computeParticleMeshBounds(ParticleMesh& mesh);
+	void drawMesh(const ParticleMesh& mesh, const glm::vec3& position, float scale,
+		const glm::vec3& pivot, const float4& color, bool selected, bool wireframe);
 
 private:
 	// Model workplane units are independent of the CUDA volume texture.
@@ -549,7 +583,6 @@ private:
 	bool m_drawMajorGrid = true;
 	bool m_drawMinorGrid = false;
 	bool m_drawAxes = true;
-	bool m_particleMeshLoaded = false;
 	bool m_particleHighlighted = false;
 
 	vitru::WorkspaceGrid m_workspaceGrid = vitru::kWorkspaceGrid;
@@ -563,7 +596,6 @@ private:
 	int m_radCapacity;
 	int m_numParticles;
 
-	float m_particleMeshMaxExtent = 1.0f;
 	float m_particleHighlightScale = 1.35f;
 
 	float m_pointSize;
@@ -609,23 +641,8 @@ private:
 	GLint m_meshEmissiveFactorLocation = -1;
 	GLint m_meshEmissiveIntensityLocation = -1;
 
-	GLuint m_particleMeshVBO = 0;
-	GLuint m_particleMeshWhiteTexture = 0;
-	GLsizei m_particleMeshVertexCount = 0;
-
-	std::string m_particleMeshPath;
-
-	std::vector<glm::vec3> m_particleMeshVerts;
-	std::vector<glm::vec3> m_particleMeshNorms;
-	std::vector<glm::vec2> m_particleMeshUVs;
+	ParticleMesh m_particleMesh;
 	std::vector<glm::vec2> m_textureMapPreviewScreenVertices;
-	std::vector<ParticleMeshDrawRange> m_particleMeshDrawRanges;
-	std::vector<vitru::MaterialSlot> m_particleMeshMaterials;
-	std::vector<ParticleMeshTexture> m_particleMeshTextures;
-
-	glm::vec3 m_particleMeshMin{ 0.0f };
-	glm::vec3 m_particleMeshMax{ 0.0f };
-	glm::vec3 m_particleMeshCenter{ 0.0f };
 };
 
 #endif

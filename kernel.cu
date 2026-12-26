@@ -28,7 +28,8 @@
 #include "kernel_impl.cuh"
 
 #define TX_2D 32
-#define TY_2D 32
+// Keep one warp per row and leave register headroom for the depth raycast in Debug.
+#define TY_2D 8
 
 extern "C" {
 	void cudaInit(int argc, char** argv) {
@@ -220,7 +221,9 @@ extern "C" {
 		float dist,
 		float tintR,
 		float tintG,
-		float tintB) {
+		float tintB,
+		float* windowDepth,
+		float previewScale) {
 
 		dim3 blockSize(TX_2D, TY_2D);
 		dim3 gridSize(divUp(w, TX_2D), divUp(h, TY_2D));
@@ -230,7 +233,7 @@ extern "C" {
 			w, h, volSize, method,
 			zs, theta, phi,
 			threshold, dist,
-			tintR, tintG, tintB
+			tintR, tintG, tintB, windowDepth, previewScale
 			);
 
 		getLastCudaError("renderKernel failed");

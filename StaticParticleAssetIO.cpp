@@ -324,8 +324,8 @@ bool writeStaticParticleMtl(const StaticParticleAsset& asset, const fs::path& mt
 	return true;
 }
 
-bool loadStaticParticleBundle(const fs::path& manifestPath, StaticParticleAsset& output,
-	StaticAssetOperationReport& report, ProjectAssetRepository* repository, const fs::path& workspaceObj) {
+bool readStaticParticleSource(const fs::path& manifestPath, StaticParticleAsset& output,
+	StaticAssetOperationReport& report) {
 	report = StaticAssetOperationReport{}; report.phase = "reading VSPA"; report.manifestPath = manifestPath; report.assetRoot = manifestPath.parent_path();
 	StaticParticleAsset manifestAsset; VspaLoadReport manifestReport;
 	if (!loadVspaManifest(manifestPath, manifestAsset, manifestReport)) { report.errors = manifestReport.errors; report.warnings = manifestReport.warnings; return false; }
@@ -431,6 +431,18 @@ bool loadStaticParticleBundle(const fs::path& manifestPath, StaticParticleAsset&
 	}
 	imported.refreshDerivedData(); std::vector<std::string> validation;
 	if (!imported.validate(&validation)) { report.errors.insert(report.errors.end(), validation.begin(), validation.end()); return false; }
+	output = std::move(imported);
+	report.phase = "complete";
+	report.success = true;
+	return true;
+}
+
+bool loadStaticParticleBundle(const fs::path& manifestPath, StaticParticleAsset& output,
+	StaticAssetOperationReport& report, ProjectAssetRepository* repository, const fs::path& workspaceObj) {
+	StaticParticleAsset imported;
+	if (!readStaticParticleSource(manifestPath, imported, report)) return false;
+	report.success = false;
+	std::error_code error;
 	if (repository) { AssetId id = repository->addStaticParticle(imported); repository->setActiveStaticParticle(id); imported.id = id; }
 	if (!workspaceObj.empty()) {
 		report.phase = "refreshing p0"; fs::create_directories(workspaceObj.parent_path(), error);

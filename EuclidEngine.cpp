@@ -770,15 +770,16 @@ void EuclidEngine::onKeyboard(unsigned char key, int x, int y) {
 	const KeyboardInput::KeyEvent event =
 		m_keyboard.onKey(key, x, y);
 	// One physical E/Enter or Q press advances at most one editor stage.
-	if (m_arbiter.isGlobalShell() && (event.signal == KeyboardInput::KEY_E ||
-		event.signal == KeyboardInput::KEY_ENTER || event.signal == KeyboardInput::KEY_Q)) {
+	if (event.signal == KeyboardInput::KEY_E || event.signal == KeyboardInput::KEY_ENTER ||
+		event.signal == KeyboardInput::KEY_Q) {
 		if (event.signal == m_heldShellCommand) return;
-		m_heldShellCommand = event.signal;
+		if (m_arbiter.isGlobalShell() || m_tesseract.referenceControlsActive())
+			m_heldShellCommand = event.signal;
 	}
 	const bool adjustmentKey =
 		event.signal == KeyboardInput::KEY_A ||
 		event.signal == KeyboardInput::KEY_D ||
-		(m_tesseract.illuminationEditing() &&
+		((m_tesseract.illuminationEditing() || m_tesseract.referenceControlsActive()) &&
 			(event.signal == KeyboardInput::KEY_W || event.signal == KeyboardInput::KEY_S));
 
 	// FreeGLUT may also deliver platform-generated key-down repeats. Once a
@@ -959,7 +960,7 @@ void EuclidEngine::onClose() {
 	shutdown();
 }
 
-void EuclidEngine::openStaticParticleLoadPanel() {
+void EuclidEngine::openStaticParticleLoadPanel(StaticAssetJobKind kind) {
 	if (isAnyHostModalActive() ||
 		m_staticAssetFutureActive) return;
 
@@ -976,20 +977,25 @@ void EuclidEngine::openStaticParticleLoadPanel() {
 	m_staticAssetPanel = ViewPort::ObjExportPanelData{};
 	m_staticAssetPanel.mode = ViewPort::ObjExportPanelMode::SELECT;
 
-	m_staticAssetPanel.titleText =
-		"VITRUGEN STATIC PARTICLE LOAD";
+	const bool reference = kind == StaticAssetJobKind::Reference;
+	m_staticAssetPanel.titleText = reference
+		? "VITRUGEN REFERENCE MODEL LOAD" : "VITRUGEN STATIC PARTICLE LOAD";
 
 	m_staticAssetPanel.selectedIndex = 0;
 
+	// Only shorten paths for display. Loading still uses the original catalog entry.
+	const auto projectRoot = m_inputsRoot.parent_path();
 	for (const auto& entry : m_staticAssetCatalog) {
-		m_staticAssetPanel.selectionLines.push_back(
-			entry.displayName + " | " +
-			entry.source + " | VALID | " +
-			entry.manifestPath.generic_string()
-		);
+		if (reference && entry.manifestPath == m_lastReferenceManifest)
+			m_staticAssetPanel.selectedIndex = static_cast<int>(m_staticAssetPanel.assets.size());
+		const auto relative = entry.manifestPath.lexically_relative(projectRoot);
+		m_staticAssetPanel.assets.push_back({
+			entry.displayName, entry.source, entry.validationMessage,
+			(relative.empty() ? entry.manifestPath : relative).generic_string()
+		});
 	}
 
-	m_staticAssetJobKind = StaticAssetJobKind::Load;
+	m_staticAssetJobKind = kind;
 	glutDetachMenu(GLUT_RIGHT_BUTTON);
 
 	glutPostRedisplay();
@@ -1061,7 +1067,7 @@ void EuclidEngine::beginStaticParticleAssetJob() {
 			return;
 		}
 	}
-	else if (kind == StaticAssetJobKind::Load) {
+	else if (kind == StaticAssetJobKind::Load || kind == StaticAssetJobKind::Reference) {
 		if (m_staticAssetCatalog.empty() || m_staticAssetPanel.selectedIndex < 0 ||
 			m_staticAssetPanel.selectedIndex >= static_cast<int>(m_staticAssetCatalog.size())) return;
 		manifest = m_staticAssetCatalog[static_cast<size_t>(m_staticAssetPanel.selectedIndex)].manifestPath;
@@ -1096,6 +1102,9 @@ void EuclidEngine::beginStaticParticleAssetJob() {
 					result.report.errors.insert(result.report.errors.end(),
 						reopened.errors.begin(), reopened.errors.end());
 				}
+			}
+			else if (kind == StaticAssetJobKind::Reference) {
+				result.success = vitru::readStaticParticleSource(manifest, result.asset, result.report);
 			}
 			else {
 				result.success = vitru::loadStaticParticleBundle(
@@ -1136,8 +1145,17 @@ void EuclidEngine::advanceStaticParticleAssetJob() {
 	// ---------------------------------------------------------
 	// Worker completed.
 	// ---------------------------------------------------------
-	StaticAssetAsyncResult result = m_staticAssetFuture.get();
+	StaticAssetAsyncResult result;
 	m_staticAssetFutureActive = false;
+	try {
+		result = m_staticAssetFuture.get();
+	}
+	catch (const std::exception& error) {
+		m_staticAssetPanel.mode = ViewPort::ObjExportPanelMode::FAILED;
+		m_staticAssetPanel.statusText = "Asset operation failed";
+		m_staticAssetPanel.logLines.push_back(error.what());
+		return;
+	}
 
 	for (const string& warning : result.report.warnings)
 		m_staticAssetPanel.logLines.push_back("[WARN] " + warning);
@@ -1148,6 +1166,20 @@ void EuclidEngine::advanceStaticParticleAssetJob() {
 	if (!result.success) {
 		m_staticAssetPanel.mode = ViewPort::ObjExportPanelMode::FAILED;
 		m_staticAssetPanel.statusText = result.report.phase;
+		return;
+	}
+
+	// Reference uploads run on the GL thread. Never fall through to installing
+	// the active particle, restoring its volume or refreshing the workspace OBJ.
+	if (m_staticAssetJobKind == StaticAssetJobKind::Reference) {
+		if (!m_tesseract.finishReferencePick(&result.asset)) {
+			m_staticAssetPanel.mode = ViewPort::ObjExportPanelMode::FAILED;
+			m_staticAssetPanel.statusText = "Reference mesh unavailable";
+			m_staticAssetPanel.logLines.push_back("[ERROR] Cannot display this mesh. Q: Return to list");
+			return;
+		}
+		m_lastReferenceManifest = result.report.manifestPath;
+		closeStaticParticleAssetPanel();
 		return;
 	}
 
@@ -1260,6 +1292,9 @@ void EuclidEngine::advanceStaticParticleAssetJob() {
 
 void EuclidEngine::closeStaticParticleAssetPanel() {
 	if (m_staticAssetFutureActive) return;
+	if (m_staticAssetJobKind == StaticAssetJobKind::Reference &&
+		m_staticAssetPanel.mode == ViewPort::ObjExportPanelMode::SELECT)
+		m_tesseract.finishReferencePick(nullptr);
 	m_staticAssetPanel = ViewPort::ObjExportPanelData{};
 	m_staticAssetCatalog.clear();
 	m_staticAssetJobKind = StaticAssetJobKind::None;
@@ -1313,6 +1348,16 @@ bool EuclidEngine::handleStaticParticleAssetModalKeyboard(const KeyboardInput::K
 
 	// --- WORKING --- //
 	if (m_staticAssetPanel.mode == Mode::WORKING) return true;
+
+	// A failed reference can be reselected without losing the current comparison.
+	if (m_staticAssetJobKind == StaticAssetJobKind::Reference && m_staticAssetPanel.mode == Mode::FAILED) {
+		if (event.signal == KeyboardInput::KEY_E || event.signal == KeyboardInput::KEY_ENTER ||
+			event.signal == KeyboardInput::KEY_Q || event.signal == KeyboardInput::KEY_ESCAPE) {
+			m_staticAssetPanel.mode = Mode::SELECT;
+			glutPostRedisplay();
+		}
+		return true;
+	}
 
 	// --- FAILED --- //
 	if (event.signal == KeyboardInput::KEY_E || event.signal == KeyboardInput::KEY_ENTER || event.signal == KeyboardInput::KEY_Q || event.signal == KeyboardInput::KEY_ESCAPE) closeStaticParticleAssetPanel();
@@ -1601,6 +1646,7 @@ void EuclidEngine::consumeWorkspaceHostRequest() {
 	using Request = SingleParticleWorkspace::HostRequest;
 	switch (m_tesseract.takeSingleParticleHostRequest()) {
 	case Request::LoadStaticParticle: openStaticParticleLoadPanel(); break;
+	case Request::LoadReference: openStaticParticleLoadPanel(StaticAssetJobKind::Reference); break;
 	case Request::SaveStaticParticle: openStaticParticleSaveConfirm(""); break;
 	case Request::SaveStaticParticleAs: openStaticParticleSaveAsPanel(); break;
 	case Request::ExportObj: exportCurrentMeshOBJ(); break;
