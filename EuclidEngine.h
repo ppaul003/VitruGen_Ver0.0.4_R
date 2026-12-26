@@ -168,7 +168,7 @@ private:
 	bool handleStaticParticleAssetModalKeyboard(const KeyboardInput::KeyEvent& event);
 	bool isStaticParticleAssetModalActive() const;
 
-	void exportCurrentMeshOBJ();
+	void exportCurrentMeshOBJ(bool assembly = false);
 	void beginObjExportJob();
 	void advanceObjExportJob();
 	void appendObjExportLog(const std::string& line);
@@ -252,6 +252,8 @@ private:
 	vitru::ProjectAssetRepository m_assetRepository;
 
 	std::future<bool> m_objExportFuture;
+	bool m_objExportAssembly = false;
+	std::shared_ptr<vitru::StaticAssetOperationReport> m_objExportAssemblyReport;
 	std::string m_objExportPath = "SINGLE_PARTICLE_DATA/p0.obj";
 
 	ViewPort::ObjExportPanelData m_objExportPanel;

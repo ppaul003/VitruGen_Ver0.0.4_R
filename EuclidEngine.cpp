@@ -1347,8 +1347,15 @@ void EuclidEngine::advanceStaticParticleAssetJob() {
 	//
 	// without returning workspace semantics to EuclidEngine.
 	// =========================================================
-	m_tesseract.activateLoadedSingleParticleBase(editableVolumeRestored);
-	if (!m_tesseract.restoreSingleParticleSubLinks(*active)) {
+	const bool previewSave = m_staticAssetJobKind == StaticAssetJobKind::Save &&
+		m_tesseract.singleParticleSubLinkPreviewActive();
+	if (previewSave) {
+		m_tesseract.finishSingleParticleSubLinkPreviewSave(*active, editableVolumeRestored);
+	}
+	else {
+		m_tesseract.activateLoadedSingleParticleBase(editableVolumeRestored);
+	}
+	if (!previewSave && !m_tesseract.restoreSingleParticleSubLinks(*active)) {
 		m_staticAssetPanel.mode = ViewPort::ObjExportPanelMode::FAILED;
 		m_staticAssetPanel.statusText = "Sub-link GPU restore failed.";
 		m_staticAssetPanel.logLines.push_back("[ERROR] Assembly attachment restoration failed.");
@@ -1735,12 +1742,15 @@ void EuclidEngine::consumeWorkspaceHostRequest() {
 	case Request::SaveStaticParticle: openStaticParticleSaveConfirm(""); break;
 	case Request::SaveStaticParticleAs: openStaticParticleSaveAsPanel(); break;
 	case Request::ExportObj: exportCurrentMeshOBJ(); break;
+	case Request::ExportSubLinkObj: exportCurrentMeshOBJ(true); break;
 	default: break;
 	}
 }
 
 bool EuclidEngine::makeCurrentStaticParticleAsset(
 	vitru::StaticParticleAsset& output) const {
+	if (m_tesseract.singleParticleSubLinkPreviewActive())
+		return m_tesseract.captureSingleParticleSubLinkPreviewAsset(output);
 	const auto attachVolume = [this](vitru::StaticParticleAsset& asset) {
 		std::vector<float> samples;
 		if (!m_tesseract.exportSingleParticleVolume(samples)) return false;
@@ -1783,13 +1793,15 @@ bool EuclidEngine::makeCurrentStaticParticleAsset(
 	return m_tesseract.captureSingleParticleSubLinks(output);
 }
 
-void EuclidEngine::exportCurrentMeshOBJ() {
+void EuclidEngine::exportCurrentMeshOBJ(bool assembly) {
 	if (isAnyHostModalActive()) return;
 
 	m_objExportPanel = ViewPort::ObjExportPanelData{};
 	m_objExportPanel.mode = ViewPort::ObjExportPanelMode::CONFIRM;
 	m_objExportPanel.titleText = "VITRUGEN OBJ EXPORT";
-	m_objExportPanel.confirmText = "Confirm Export .OBJ?";
+	m_objExportAssembly = assembly;
+	m_objExportAssemblyReport.reset();
+	m_objExportPanel.confirmText = assembly ? "Export current SUB-LINK pose to .OBJ?" : "Confirm Export .OBJ?";
 	m_objExportPanel.yesSelected = true;
 	m_objExportPanel.statusText = "Awaiting confirmation";
 	m_objExportStage = ObjExportStage::NONE;
@@ -1816,6 +1828,8 @@ void EuclidEngine::closeObjExportPanel() {
 	if (m_objExportFutureActive) return;
 	m_objExportPanel = ViewPort::ObjExportPanelData{};
 	m_objExportStage = ObjExportStage::NONE;
+	m_objExportAssembly = false;
+	m_objExportAssemblyReport.reset();
 	rebuildMenus();
 	glutPostRedisplay();
 }
@@ -1826,6 +1840,29 @@ void EuclidEngine::beginObjExportJob() {
 	m_objExportPanel.progressPercent = 5;
 	m_objExportPanel.spinnerFrame = 0;
 	m_objExportPanel.logLines.clear();
+	if (m_objExportAssembly) {
+		vitru::StaticParticleAsset asset;
+		std::array<vitru::SubLinkPreviewPose, vitru::kSubLinkSlotCount> poses{};
+		bool fillBase = false;
+		if (!m_tesseract.captureSingleParticleSubLinkObjSnapshot(asset, poses, fillBase)) {
+			failObjExportJob("Load or commit a valid base mesh before exporting."); return;
+		}
+		m_objExportPanel.statusText = "Writing posed assembly OBJ / MTL";
+		m_objExportPanel.progressPercent = 25;
+		m_objExportPanel.logLines.push_back("[OBJ] Exporting one mesh with separate BASE / LINK groups.");
+		m_objExportAssemblyReport = std::make_shared<vitru::StaticAssetOperationReport>();
+		const auto report = m_objExportAssemblyReport;
+		const auto root = m_outputRoot / "OBJ_EXPORTS";
+		m_objExportFuture = std::async(std::launch::async,
+			[asset = std::move(asset), poses, fillBase, root, report]() {
+				return vitru::exportStaticParticleAssemblyObj(asset, poses, fillBase, root, *report);
+			});
+		m_objExportFutureActive = true;
+		m_objExportStage = ObjExportStage::WAIT_FOR_FILE_WRITE;
+		m_objExportLastSpinnerMs = glutGet(GLUT_ELAPSED_TIME);
+		glutPostRedisplay();
+		return;
+	}
 	m_objExportPanel.statusText = "Preparing Marching Cubes mesh";
 	m_objExportStage = ObjExportStage::PREPARE_MESH;
 	const int now = glutGet(GLUT_ELAPSED_TIME);
@@ -1903,8 +1940,31 @@ void EuclidEngine::advanceObjExportJob() {
 		}
 		if (m_objExportFuture.wait_for(milliseconds(0)) !=
 			future_status::ready) return;
-		const bool succeeded = m_objExportFuture.get();
+		bool succeeded = false;
+		try { succeeded = m_objExportFuture.get(); }
+		catch (const std::exception& error) {
+			failObjExportJob(error.what()); return;
+		}
 		m_objExportFutureActive = false;
+		if (m_objExportAssembly) {
+			const auto& report = m_objExportAssemblyReport;
+			if (report) {
+				for (const auto& warning : report->warnings) appendObjExportLog("[WARN] " + warning);
+				for (const auto& error : report->errors) appendObjExportLog("[ERROR] " + error);
+			}
+			if (!succeeded || !report || report->filesWritten.empty()) {
+				failObjExportJob("Assembly OBJ export failed."); return;
+			}
+			appendObjExportLog("[OBJ] Exported: " + report->filesWritten.front().generic_string());
+			appendObjExportLog("[OBJ] Native VSPA and live preview unchanged.");
+			m_objExportPanel.progressPercent = 100;
+			m_objExportPanel.statusText = "Assembly OBJ export complete";
+			m_objExportPanel.mode = ViewPort::ObjExportPanelMode::COMPLETE;
+			m_objExportCompleteUntilMs = now + 2800;
+			m_objExportStage = ObjExportStage::NONE;
+			glutPostRedisplay();
+			return; // Never reload the flattened OBJ over the editable root mesh.
+		}
 		if (!succeeded || !marchingCubes) {
 			failObjExportJob("MarchingCubes::exportOBJ() failed.");
 			return;

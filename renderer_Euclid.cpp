@@ -2512,6 +2512,9 @@ void EuclidRenderer::displayParticleWorkspace(
             glPushMatrix();
             glTranslatef(center.x, center.y, center.z);
             // Intrinsic authoring convention matches rotateLocalVectorXYZ: pitch, yaw, roll.
+			glRotatef(attachment.jointRotationDeg.z, 0, 0, 1);
+			glRotatef(attachment.jointRotationDeg.y, 0, 1, 0);
+			glRotatef(attachment.jointRotationDeg.x, 1, 0, 0);
             glRotatef(attachment.rotationDeg.z, 0, 0, 1);
             glRotatef(attachment.rotationDeg.y, 0, 1, 0);
             glRotatef(attachment.rotationDeg.x, 1, 0, 0);

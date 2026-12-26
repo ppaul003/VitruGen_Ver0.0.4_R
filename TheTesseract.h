@@ -114,6 +114,19 @@ public:
 	bool captureSingleParticleSubLinks(vitru::StaticParticleAsset& asset) const {
 		return m_singleParticleWorkspace.captureSubLinkAssembly(asset);
 	}
+	bool singleParticleSubLinkPreviewActive() const {
+		return m_activeWorkspace == &m_singleParticleWorkspace && m_singleParticleWorkspace.subLinkPreviewActive();
+	}
+	bool captureSingleParticleSubLinkPreviewAsset(vitru::StaticParticleAsset& asset) const {
+		return singleParticleSubLinkPreviewActive() && m_singleParticleWorkspace.captureSubLinkPreviewAsset(asset);
+	}
+	bool captureSingleParticleSubLinkObjSnapshot(vitru::StaticParticleAsset& asset,
+		std::array<vitru::SubLinkPreviewPose, vitru::kSubLinkSlotCount>& poses, bool& fillBase) const {
+		return singleParticleSubLinkPreviewActive() && m_singleParticleWorkspace.captureSubLinkObjSnapshot(asset, poses, fillBase);
+	}
+	void finishSingleParticleSubLinkPreviewSave(const vitru::StaticParticleAsset& asset, bool volumeRestored) {
+		m_singleParticleWorkspace.finishSubLinkPreviewSave(asset, volumeRestored);
+	}
 	bool restoreSingleParticleSubLinks(const vitru::StaticParticleAsset& asset) {
 		return m_singleParticleWorkspace.restoreSubLinkAssembly(asset);
 	}

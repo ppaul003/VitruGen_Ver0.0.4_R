@@ -214,6 +214,23 @@ struct SubLinkDefinition {
 	std::shared_ptr<const StaticParticleAsset> attachment;
 };
 
+// Preview state is transient: never serialized into the VSPA rest definition.
+struct SubLinkPreviewPose {
+	Vec3 rotationDegrees{};
+	float slide = 0.0f;
+};
+
+struct SubLinkPreviewTransform {
+	Vec3 centerOffset{}; // particle-local center of the attached mesh
+	Vec3 motionRotationDegrees{};
+	Vec3 restRotationDegrees{};
+};
+
+SubLinkPreviewPose clampSubLinkPreviewPose(const SubLinkDefinition& link, const SubLinkPreviewPose& pose);
+Vec3 rotateSubLinkVectorXYZ(const Vec3& vector, const Vec3& degrees);
+Vec3 rotateSubLinkPreviewVector(const SubLinkPreviewTransform& transform, const Vec3& vector);
+SubLinkPreviewTransform evaluateSubLinkPreview(const SubLinkDefinition& link, const SubLinkPreviewPose& pose);
+
 struct StaticParticleAsset {
 	AssetId id = INVALID_ASSET_ID;
 	std::string name;

@@ -9,6 +9,8 @@
 #include <cmath>
 #include <fstream>
 #include <iomanip>
+#include <limits>
+#include <unordered_map>
 #include <set>
 #include <sstream>
 
@@ -401,6 +403,173 @@ bool writeStaticParticleMtl(const StaticParticleAsset& asset, const fs::path& mt
 		output << "# alpha_mode " << alphaName(material.alphaMode) << " cutoff " << material.alphaCutoff << '\n';
 	}
 	if (!output.good()) { setError(error, "MTL write failed: " + mtlPath.string()); return false; }
+	return true;
+}
+
+bool exportStaticParticleAssemblyObj(const StaticParticleAsset& asset,
+	const std::array<SubLinkPreviewPose, kSubLinkSlotCount>& poses, bool fillBase,
+	const fs::path& exportRoot, StaticAssetOperationReport& report) {
+	report = {};
+	report.phase = "validating assembly OBJ";
+	if (!asset.validate(&report.errors) || !asset.validateSubLinks(&report.errors) ||
+		!std::isfinite(asset.collision.radius) || asset.collision.radius <= 0) return false;
+
+	StaticParticleAsset combined;
+	combined.name = asset.name + "_assembly";
+	combined.collision = asset.collision;
+	const auto append = [&](const StaticParticleAsset& part, const std::string& prefix,
+		const SubLinkPreviewTransform& transform, float authoredScale, bool fill) {
+		// GPU upload computes bounds from expanded, indexed vertices. Match that
+		// convention even for imported meshes containing unused vertices.
+		if (part.mesh.empty()) return false;
+		Vec3 lo = part.mesh.positions[part.mesh.indices.front()];
+		Vec3 hi = lo;
+		for (auto index : part.mesh.indices) {
+			const auto& p = part.mesh.positions[index];
+			lo.x = (std::min)(lo.x, p.x); lo.y = (std::min)(lo.y, p.y); lo.z = (std::min)(lo.z, p.z);
+			hi.x = (std::max)(hi.x, p.x); hi.y = (std::max)(hi.y, p.y); hi.z = (std::max)(hi.z, p.z);
+		}
+		const Vec3 center{ 0.5f * (lo.x + hi.x), 0.5f * (lo.y + hi.y), 0.5f * (lo.z + hi.z) };
+		const float extent = (std::max)(hi.x - lo.x, (std::max)(hi.y - lo.y, hi.z - lo.z));
+		if (!std::isfinite(extent) || extent <= 0 ||
+			part.mesh.normals.size() != part.mesh.positions.size() ||
+			combined.mesh.positions.size() + part.mesh.positions.size() >= (std::numeric_limits<std::uint32_t>::max)() ||
+			combined.mesh.indices.size() + part.mesh.indices.size() >= (std::numeric_limits<std::uint32_t>::max)()) return false;
+		const float fit = 2.0f * asset.collision.radius / extent;
+		const float scale = (fill ? fit : (std::min)(1.0f, fit)) * authoredScale;
+		const auto vertexFirst = static_cast<std::uint32_t>(combined.mesh.positions.size());
+		const auto indexFirst = static_cast<std::uint32_t>(combined.mesh.indices.size());
+		const auto materialFirst = static_cast<std::uint32_t>(combined.materials.size());
+		for (std::size_t i = 0; i < part.mesh.positions.size(); ++i) {
+			const auto& p = part.mesh.positions[i];
+			const auto r = rotateSubLinkPreviewVector(transform, { (p.x - center.x) * scale,
+				(p.y - center.y) * scale, (p.z - center.z) * scale });
+			combined.mesh.positions.push_back({ r.x + transform.centerOffset.x,
+				r.y + transform.centerOffset.y, r.z + transform.centerOffset.z });
+			combined.mesh.normals.push_back(rotateSubLinkPreviewVector(transform, part.mesh.normals[i]));
+			// Missing UVs on untextured components must not erase the other components' UVs.
+			combined.mesh.uvs.push_back(part.mesh.uvs.size() == part.mesh.positions.size() ? part.mesh.uvs[i] : Vec2{});
+		}
+		for (auto index : part.mesh.indices) combined.mesh.indices.push_back(vertexFirst + index);
+
+		std::unordered_map<std::string, std::string> textureIds;
+		for (std::size_t i = 0; i < part.textures.size(); ++i) {
+			auto texture = part.textures[i];
+			const auto newId = prefix + "_TEX_" + std::to_string(i);
+			textureIds.emplace(texture.id, newId);
+			const auto source = textureSourcePath(texture, fs::path(part.source.assetRoot));
+			texture.sourcePath = source.string();
+			texture.id = newId;
+			texture.relativePath = "textures/" + newId + ".png";
+			combined.textures.push_back(std::move(texture));
+		}
+		const auto remap = [&](std::string& id) {
+			if (id.empty()) return;
+			const auto found = textureIds.find(id);
+			id = found == textureIds.end() ? "" : found->second;
+		};
+		for (std::size_t i = 0; i < part.materials.size(); ++i) {
+			auto material = part.materials[i];
+			material.name = prefix + "_MAT_" + std::to_string(i);
+			remap(material.baseColorTextureId); remap(material.alphaTextureId);
+			remap(material.heightTextureId); remap(material.normalTextureId);
+			remap(material.emissiveTextureId); remap(material.metallicRoughnessTextureId);
+			remap(material.occlusionTextureId);
+			for (auto& id : material.customTextureIds) remap(id);
+			combined.materials.push_back(std::move(material));
+		}
+		if (part.materials.empty()) {
+			combined.materials.emplace_back();
+			combined.materials.back().name = prefix + "_MAT_0";
+		}
+		// Preserve every triangle once, including meshes with uncovered ranges.
+		// The OBJ's groups have stable component prefixes and per-range material bindings.
+		std::vector<int> ranges(part.mesh.triangleCount(), -1);
+		for (std::size_t r = 0; r < part.submeshes.size(); ++r) {
+			const auto& sub = part.submeshes[r];
+			if (sub.firstIndex % 3u != 0u) return false;
+			for (std::size_t t = sub.firstIndex / 3u; t < (sub.firstIndex + sub.indexCount) / 3u; ++t)
+				ranges[t] = static_cast<int>(r);
+		}
+		for (std::size_t begin = 0; begin < ranges.size();) {
+			std::size_t end = begin + 1;
+			while (end < ranges.size() && ranges[end] == ranges[begin]) ++end;
+			const int range = ranges[begin];
+			const auto material = range < 0 ? 0u : part.submeshes[range].materialIndex;
+			combined.submeshes.push_back({ prefix + (range < 0 ? "" : "_PART_" + std::to_string(range)),
+				indexFirst + static_cast<std::uint32_t>(begin * 3u),
+				static_cast<std::uint32_t>((end - begin) * 3u), materialFirst + material });
+			begin = end;
+		}
+		return true;
+	};
+	if (!append(asset, "BASE", {}, 1.0f, fillBase)) {
+		report.errors.push_back("Base mesh cannot be exported."); return false;
+	}
+	for (const auto& link : asset.subLinks) {
+		if (!link.attachment) continue;
+		if (!append(*link.attachment, subLinkSlotName(link.slotIndex),
+			evaluateSubLinkPreview(link, poses[link.slotIndex]), link.meshScale, false)) {
+			report.errors.push_back("Attachment mesh cannot be exported: " + subLinkSlotName(link.slotIndex)); return false;
+		}
+	}
+	combined.refreshDerivedData();
+	if (!combined.validate(&report.errors)) return false;
+
+	report.phase = "creating assembly OBJ folder";
+	std::error_code ec;
+	fs::create_directories(exportRoot, ec);
+	if (ec) { report.errors.push_back(ec.message()); return false; }
+	const std::string base = sanitizeAssetName(combined.name);
+	// Never overwrite an earlier export, nor the editable root bundle or p0.obj.
+	fs::path destination;
+	for (int i = 0; i < 10000; ++i) {
+		destination = exportRoot / (base + (i == 0 ? "" : "_" + std::to_string(i)));
+		if (fs::create_directory(destination, ec)) break;
+		if (ec || i == 9999) { report.errors.push_back("Cannot create unique export folder: " + destination.string()); return false; }
+	}
+	report.assetRoot = destination;
+	for (const char* dir : { "geometry", "materials", "textures" }) {
+		fs::create_directories(destination / dir, ec);
+		if (ec) { report.errors.push_back(ec.message()); return false; }
+	}
+	report.phase = "writing assembly OBJ/MTL and textures";
+	std::string error;
+	const auto obj = destination / "geometry" / (base + ".obj");
+	const auto mtl = destination / "materials" / (base + ".mtl");
+	// Write texture payloads first; prefer current CPU pixels (GL row order).
+	for (const auto& texture : combined.textures) {
+		const fs::path target = destination / texture.relativePath;
+		ImageRGBA8 image{ texture.width, texture.height, texture.pixels };
+		bool written = false;
+		if (texture.type == TextureType::Texture2D && texture.loaded && image.valid()) {
+			const std::size_t stride = static_cast<std::size_t>(image.width) * 4u;
+			for (std::uint32_t y = 0; y < image.height / 2u; ++y) {
+				auto a = image.pixels.begin() + y * stride;
+				auto b = image.pixels.begin() + (image.height - 1u - y) * stride;
+				std::swap_ranges(a, a + stride, b);
+			}
+			written = writePngImage(target, image, &error);
+		}
+		else if (!texture.sourcePath.empty() && lowerText(fs::path(texture.sourcePath).extension().string()) == ".png") {
+			fs::copy_file(texture.sourcePath, target, fs::copy_options::none, ec);
+			written = !ec; if (ec) error = ec.message();
+		}
+		else {
+			report.warnings.push_back("Missing/unsupported texture replaced with white: " + texture.id);
+			written = writePngImage(target, makeSolidImage(4, 4, 255, 255, 255), &error);
+		}
+		if (!written) { report.errors.push_back(error); return false; }
+	}
+	if (!writeStaticParticleMtl(combined, mtl, &error) ||
+		!writeStaticParticleObj(combined, obj, "../materials/" + base + ".mtl", &error)) {
+		report.errors.push_back(error); return false;
+	}
+	report.filesWritten.push_back(obj);
+	report.filesWritten.push_back(mtl);
+	for (const auto& texture : combined.textures) report.filesWritten.push_back(destination / texture.relativePath);
+	report.phase = "assembly OBJ exported";
+	report.success = true;
 	return true;
 }
 

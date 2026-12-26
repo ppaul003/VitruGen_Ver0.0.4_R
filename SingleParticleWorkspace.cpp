@@ -14,6 +14,7 @@
 #include "marchingCubes.h"
 #include "particleSystem.h"
 #include "renderer_Euclid.h"
+#include "ProjectAssetRepository.h"
 
 using namespace std;
 using namespace glm;
@@ -131,7 +132,14 @@ namespace {
 		MenuSubLinkDeleteEmitter,
 		MenuSubLinkEmitterTypeBase = 330,
 		MenuSubLinkEmitterEditOffset = 334,
-		MenuSubLinkEmitterEditDirection
+		MenuSubLinkEmitterEditDirection,
+		MenuSubLinkFinalPreview = 340,
+		MenuSubLinkBackToRender,
+		MenuSubLinkPreviewAxisBase = 344, // 344..346: pitch/slide, yaw, roll
+		MenuSubLinkPreviewReset = 347,
+		MenuSubLinkPreviewResetAll,
+		MenuSubLinkPreviewGuides,
+		MenuSubLinkBackToEdit
 	};
 }
 
@@ -167,6 +175,11 @@ bool SingleParticleWorkspace::showingReference() const {
 }
 
 bool SingleParticleWorkspace::allowsInputRepeat(const WorkspaceInputEvent& input) const {
+	if (subLinkPreviewActive() && (input.action == WorkspaceInputAction::Decrease ||
+		input.action == WorkspaceInputAction::Increase)) {
+		const int row = m_subLayerPanelOpen ? m_activePanelItem : m_subLinkPreviewMotionRow;
+		return row >= 1 && row <= 3 && subLinkPreviewRowAvailable(row);
+	}
 	return (m_compareStage == CompareStage::Scale || m_compareStage == CompareStage::Distance) &&
 		(input.action == WorkspaceInputAction::Previous || input.action == WorkspaceInputAction::Next);
 }
@@ -206,32 +219,35 @@ bool SingleParticleWorkspace::finishSubLinkMeshPick(const vitru::StaticParticleA
 	return true;
 }
 
+vitru::SubLinkDefinition SingleParticleWorkspace::subLinkDefinition(int index) const {
+	const auto& slot = m_subLinkSlots[index];
+	const auto vec = [](const float3& p) { return vitru::Vec3{ p.x, p.y, p.z }; };
+	vitru::SubLinkDefinition link;
+	link.slotIndex = static_cast<std::uint32_t>(index);
+	link.jointType = slot.jointType;
+	link.jointOffset = vec(slot.jointOffset);
+	link.meshOffset = vec(slot.meshOffset);
+	link.meshRotationDegrees = vec(slot.meshRotationDeg);
+	link.meshScale = slot.meshScale;
+	link.axisLimits = slot.axisLimits;
+	link.slideMin = slot.slideMin;
+	link.slideMax = slot.slideMax;
+	link.jointCommitted = slot.jointCommitted;
+	link.emitters = slot.emitters;
+	if (slot.attachmentMesh) link.attachment = slot.attachmentMesh->cpuAsset;
+	return link;
+}
+
 bool SingleParticleWorkspace::captureSubLinkAssembly(vitru::StaticParticleAsset& asset) const {
 	// Do not turn an untouched legacy base into an assembly simply because the
 	// editor's first placeholder slot is enabled by default.
 	if (!m_subLinkAuthoringStarted) return true;
 	std::vector<vitru::SubLinkDefinition> links;
-	const auto vec = [](const float3& p) { return vitru::Vec3{ p.x, p.y, p.z }; };
 	for (int i = 0; i < kSubLinkSlotCount; ++i) {
 		const auto& slot = m_subLinkSlots[i];
 		if (!slot.enabled) continue;
-		vitru::SubLinkDefinition link;
-		link.slotIndex = static_cast<std::uint32_t>(i);
-		link.jointType = slot.jointType;
-		link.jointOffset = vec(slot.jointOffset);
-		link.meshOffset = vec(slot.meshOffset);
-		link.meshRotationDegrees = vec(slot.meshRotationDeg);
-		link.meshScale = slot.meshScale;
-		link.axisLimits = slot.axisLimits;
-		link.slideMin = slot.slideMin;
-		link.slideMax = slot.slideMax;
-		link.jointCommitted = slot.jointCommitted;
-		link.emitters = slot.emitters;
-		if (slot.attachmentMesh) {
-			if (!slot.attachmentMesh->cpuAsset) return false;
-			link.attachment = slot.attachmentMesh->cpuAsset;
-		}
-		links.push_back(std::move(link));
+		if (slot.attachmentMesh && !slot.attachmentMesh->cpuAsset) return false;
+		links.push_back(subLinkDefinition(i));
 	}
 	asset.subLinks = std::move(links);
 	asset.schemaVersion = vitru::kStaticParticleSchemaVersion;
@@ -272,6 +288,7 @@ bool SingleParticleWorkspace::restoreSubLinkAssembly(const vitru::StaticParticle
 		}
 	}
 	m_subLinkSlots = std::move(restored);
+	m_subLinkPreviewPoses = {};
 	m_subLinkAuthoringStarted = true;
 	m_subLinkNode = SubLinkNode::Preview;
 	m_subLinkEmitterPanel = false;
@@ -413,6 +430,12 @@ void SingleParticleWorkspace::activateLoadedStaticParticleBase(
 	resetSubLinkSlots();
 	m_authoringSource = AuthoringSource::LoadedStaticMesh;
 	m_loadedStaticMeshHasEditableVolume = editableVolumeRestored;
+	m_nativeBaseEdited = false;
+	// A mesh-only load must not inherit the previous particle's committed SDF.
+	if (!editableVolumeRestored) {
+		m_hasCommittedGeometry = false;
+		m_committedVolumeReady = false;
+	}
 	m_particleRenderMode = ParticleRenderMode::Mesh;
 	resetVolumeState(m_volume0State, VOLUME_PRIMITIVE_BASE);
 	resetVolumeState(m_volume1State, VOLUME_PRIMITIVE_SPHERE);
@@ -497,7 +520,7 @@ void SingleParticleWorkspace::render(
 	const bool referenceOrShape = services.arbiter &&
 		services.arbiter->isActiveWorkspace() &&
 		(m_subLayer == SubLayer::Reference || m_subLayer == SubLayer::ShapeEdit ||
-		 m_subLayer == SubLayer::SubLinkEdit);
+		 m_subLayer == SubLayer::SubLinkEdit || subLinkPreviewActive());
 
 	// ---------------------------------------------------------
 	// LAYER 1
@@ -581,7 +604,9 @@ void SingleParticleWorkspace::render(
 		m_subLayer == SubLayer::Reference &&
 		m_selectionArmed && !m_selectedParticle && !m_subLayerPanelOpen;
 
-	const bool useMesh = m_particleRenderMode == ParticleRenderMode::Mesh;
+	const bool finalPreview = subLinkPreviewActive();
+	const bool useMesh = finalPreview ? m_subLinkPreviewBase != nullptr :
+		m_particleRenderMode == ParticleRenderMode::Mesh;
 	const bool fillBounds = m_meshBoundMode == MeshBoundMode::Fill;
 	const bool wireframe = m_displayMode == DisplayMode::Wireframe;
 	const bool showCollision = m_displayMode == DisplayMode::RenderAndCollision;
@@ -598,34 +623,43 @@ void SingleParticleWorkspace::render(
 	size_t attachmentCount = 0;
 	const bool subLinkEditing = m_subLayer == SubLayer::SubLinkEdit;
 	const auto& selectedSlot = m_subLinkSlots[m_selectedSubLink];
-	if (subLinkEditing || (m_subLinkAuthoringStarted && useMesh)) {
-		for (const auto& slot : m_subLinkSlots) {
+	const auto asFloat3 = [](const vitru::Vec3& v) { return make_float3(v.x, v.y, v.z); };
+	const auto transformFor = [&](int i) {
+		return vitru::evaluateSubLinkPreview(subLinkDefinition(i),
+			finalPreview ? m_subLinkPreviewPoses[i] : vitru::SubLinkPreviewPose{});
+	};
+	if (subLinkEditing || finalPreview || (m_subLinkAuthoringStarted && useMesh)) {
+		for (int i = 0; i < kSubLinkSlotCount; ++i) {
+			const auto& slot = m_subLinkSlots[i];
 			if (!slot.enabled || !slot.attachmentMesh) continue;
+			const auto pose = transformFor(i);
 			attachments[attachmentCount++] = { &slot.attachmentMesh->mesh,
-				slot.jointOffset, slot.meshOffset, slot.meshRotationDeg, slot.meshScale };
+				asFloat3(pose.centerOffset), make_float3(0, 0, 0), slot.meshRotationDeg,
+				slot.meshScale, asFloat3(pose.motionRotationDegrees) };
 		}
 	}
-	const bool showJoint = subLinkEditing && selectedSlot.enabled && m_subLinkNode != SubLinkNode::Preview;
-	const bool showMeshCenter = showJoint && m_subLinkNode != SubLinkNode::JointOffset;
+	const auto selectedPose = transformFor(m_selectedSubLink);
+	const float3 posedOffset = make_float3(selectedPose.centerOffset.x - selectedSlot.jointOffset.x,
+		selectedPose.centerOffset.y - selectedSlot.jointOffset.y, selectedPose.centerOffset.z - selectedSlot.jointOffset.z);
+	const bool showJoint = selectedSlot.enabled && ((subLinkEditing && m_subLinkNode != SubLinkNode::Preview) ||
+		(finalPreview && m_subLinkPreviewGuides));
+	const bool showMeshCenter = showJoint && (finalPreview || m_subLinkNode != SubLinkNode::JointOffset);
 	std::array<EuclidRenderer::SubLinkEmitterPreview, kSubLinkEmitterCount> emitters{};
 	size_t emitterCount = 0;
-	if (showJoint && m_subLinkNode == SubLinkNode::ConfigureJoint && m_subLinkEmitterPanel) {
-		const auto& rest = selectedSlot.meshRotationDeg;
+	if (showJoint && (finalPreview || (m_subLinkNode == SubLinkNode::ConfigureJoint && m_subLinkEmitterPanel))) {
 		for (int i = 0; i < kSubLinkEmitterCount; ++i) {
 			const auto& emitter = selectedSlot.emitters[i];
 			if (!emitter.enabled) continue;
-			const auto offset = rotateLocalVectorXYZ({ emitter.offset.x, emitter.offset.y, emitter.offset.z }, rest.x, rest.y, rest.z);
-			const auto localDir = rotateLocalVectorXYZ({ 0, 0, 1 }, static_cast<float>(emitter.pitchDeg),
-				static_cast<float>(emitter.yawDeg), 0);
-			const auto direction = rotateLocalVectorXYZ(localDir, rest.x, rest.y, rest.z);
+			const auto offset = vitru::rotateSubLinkPreviewVector(selectedPose, emitter.offset);
+			const auto localDir = vitru::rotateSubLinkVectorXYZ({ 0, 0, 1 },
+				{ static_cast<float>(emitter.pitchDeg), static_cast<float>(emitter.yawDeg), 0 });
+			const auto direction = vitru::rotateSubLinkPreviewVector(selectedPose, localDir);
 			const float3 color = emitter.type == SubLinkEmitterType::FX ? make_float3(1.0f, 0.55f, 0.2f) :
 				emitter.type == SubLinkEmitterType::Thruster ? make_float3(0.8f, 0.4f, 1.0f) :
 				emitter.type == SubLinkEmitterType::Spawn ? make_float3(0.1f, 0.85f, 1.0f) : make_float3(0.85f, 0.85f, 0.85f);
 			emitters[emitterCount++] = {
-				make_float3(selectedSlot.jointOffset.x + selectedSlot.meshOffset.x + offset.x,
-					selectedSlot.jointOffset.y + selectedSlot.meshOffset.y + offset.y,
-					selectedSlot.jointOffset.z + selectedSlot.meshOffset.z + offset.z),
-				make_float3(direction.x, direction.y, direction.z), color, i == selectedSlot.selectedEmitter
+				make_float3(selectedPose.centerOffset.x + offset.x, selectedPose.centerOffset.y + offset.y,
+					selectedPose.centerOffset.z + offset.z), asFloat3(direction), color, !finalPreview && i == selectedSlot.selectedEmitter
 			};
 		}
 	}
@@ -636,7 +670,7 @@ void SingleParticleWorkspace::render(
 		frame.particleWorkspaceZs,
 		m_workplaneSlice,
 		showWorkplane,
-		m_selectedParticle,
+		m_selectedParticle && !finalPreview,
 		m_hoverValid,
 		m_hoverX,
 		m_hoverY,
@@ -646,7 +680,7 @@ void SingleParticleWorkspace::render(
 		showCollision,
 		showCage,
 		showJoint ? &selectedSlot.jointOffset : nullptr,
-		showMeshCenter ? &selectedSlot.meshOffset : nullptr,
+		showMeshCenter ? &posedOffset : nullptr,
 		attachments.data(), attachmentCount, emitters.data(), emitterCount);
 }
 
@@ -808,9 +842,11 @@ bool SingleParticleWorkspace::handleLayer3Input(
 							m_activePanelItem == 4) ||
 							(!hasInjectionVoxelSelected() && m_activePanelItem == 2)) &&
 						!canApplyVolumeToBase();
-					if (!disabledApply) break;
+					if (!disabledApply && (!subLinkPreviewActive() || subLinkPreviewRowAvailable(m_activePanelItem))) break;
 				}
 			}
+			if (subLinkPreviewActive() && m_activePanelItem >= 1 && m_activePanelItem <= 3)
+				m_subLinkPreviewMotionRow = m_activePanelItem;
 			if (m_subLayer == SubLayer::SubLinkEdit && m_subLinkNode == SubLinkNode::ConfigureJoint)
 				m_subLinkLimitField = 0;
 			return true;
@@ -828,6 +864,17 @@ bool SingleParticleWorkspace::handleLayer3Input(
 		}
 	}
 
+	if (subLinkPreviewActive() && !m_subLayerPanelOpen) {
+		using Action = WorkspaceInputAction;
+		switch (input.action) {
+		case Action::Previous: cyclePreviewSubLink(-1); return true;
+		case Action::Next: cyclePreviewSubLink(1); return true;
+		case Action::Decrease: adjustSubLinkPreviewItem(m_subLinkPreviewMotionRow, -1); return true;
+		case Action::Increase: adjustSubLinkPreviewItem(m_subLinkPreviewMotionRow, 1); return true;
+		case Action::Activate: m_subLinkPreviewPoses[m_selectedSubLink] = {}; return true;
+		default: break;
+		}
+	}
 	if (input.action == WorkspaceInputAction::Activate) {
 		if (m_subLayer == SubLayer::Reference) {
 			handleReferencePrimaryAction();
@@ -1091,6 +1138,10 @@ void SingleParticleWorkspace::backOneLayer(WorkspaceServices& services) {
 		return;
 	}
 
+	if (subLinkPreviewActive()) {
+		leaveSubLinkPreview(false, services);
+		return;
+	}
 	if (m_subLayer == SubLayer::MarchingCubes) {
 		m_subLayer = SubLayer::VolumeRender;
 		m_assemblyNode = AssemblyNode::Preview;
@@ -1252,6 +1303,7 @@ int SingleParticleWorkspace::activePanelItemCount() const {
 			return m_subLinkEmitterPanel ? 10 : subLinkJointLimitRowCount() + 4;
 		return m_subLinkNode == SubLinkNode::MeshAttachment ? 7 : 6;
 	}
+	if (subLinkPreviewActive()) return 9;
 	if (m_subLayer == SubLayer::MarchingCubes) return 5;
 	if (m_assemblyNode == AssemblyNode::Preview) return 5;
 	if (m_assemblyNode == AssemblyNode::ApplyToBase) return 3;
@@ -1326,6 +1378,10 @@ void SingleParticleWorkspace::adjustSubLayerPanelItem(
 			default: break;
 			}
 		}
+		return;
+	}
+	if (subLinkPreviewActive()) {
+		adjustSubLinkPreviewItem(m_activePanelItem, direction);
 		return;
 	}
 	if (m_subLayer != SubLayer::VolumeRender ||
@@ -1410,6 +1466,10 @@ void SingleParticleWorkspace::activateSubLayerPanelItem(
 	}
 	if (m_subLayer == SubLayer::SubLinkEdit) {
 		activateSubLinkPanelItem(m_activePanelItem, services);
+		return;
+	}
+	if (subLinkPreviewActive()) {
+		activateSubLinkPreviewItem(m_activePanelItem, services);
 		return;
 	}
 	if (m_subLayer == SubLayer::MarchingCubes) {
@@ -1755,6 +1815,173 @@ void SingleParticleWorkspace::resetSubLinkSlots() {
 	m_subLinkLimitField = 0;
 	m_subLinkSlots = {};
 	m_subLinkSlots[0].enabled = true;
+	m_subLinkPreviewPoses = {};
+	m_subLinkPreviewBase.reset();
+	m_subLinkPreviewMotionRow = 1;
+	m_subLinkPreviewGuides = true;
+}
+
+bool SingleParticleWorkspace::prepareSubLinkPreviewBase(WorkspaceServices& services) {
+	m_subLinkPreviewBase.reset();
+	const auto* active = services.assetRepository ? services.assetRepository->activeStaticParticle() : nullptr;
+	vitru::StaticParticleAsset base;
+	if (!m_nativeBaseEdited && active && active->validate()) {
+		base = *active; // Preserve canonical geometry and authored materials after loading.
+	}
+	else if (m_hasCommittedGeometry && m_marchingCubes && m_dBaseVolume) {
+		// Extract the committed SDF, not an uncommitted injection or stale MC result.
+		copyCommittedVolumeToPreview();
+		m_marchingCubes->extract(m_dWorkingVolume, 0.0f);
+		if (!m_marchingCubes->hasTriangleData()) return false;
+		base.name = active && !active->name.empty() ? active->name : "Static Particle";
+		base.mesh = m_marchingCubes->getCanonicalMesh();
+		base.materials.emplace_back();
+		base.source.kind = "NATIVE_SP_MCAD";
+		base.volumetricSource.available = true;
+		base.volumetricSource.file = "volume/base_volume.f32";
+		base.volumetricSource.dimensions = { static_cast<std::uint32_t>(m_volumeSize.x),
+			static_cast<std::uint32_t>(m_volumeSize.y), static_cast<std::uint32_t>(m_volumeSize.z) };
+		if (!exportWorkingVolumeToHost(base.volumetricSource.samples)) return false;
+	}
+	else return false;
+	base.collision.shape = vitru::CollisionProxy::Shape::Sphere;
+	base.collision.radius = m_particleRadius;
+	base.anchor.collision = base.collision;
+	base.subLinks.clear(); // The working slots, not a previous save, are authoritative.
+	base.schemaVersion = 1;
+	base.refreshDerivedData();
+	if (!base.validate() || !services.renderer || !services.renderer->loadParticleStaticAsset(base)) return false;
+	m_subLinkPreviewBase = std::make_shared<const vitru::StaticParticleAsset>(std::move(base));
+	m_particleRenderMode = ParticleRenderMode::Mesh;
+	return true;
+}
+
+bool SingleParticleWorkspace::captureSubLinkPreviewAsset(vitru::StaticParticleAsset& asset) const {
+	if (!subLinkPreviewActive() || !m_subLinkPreviewBase) return false;
+	asset = *m_subLinkPreviewBase;
+	return captureSubLinkAssembly(asset) && asset.validate();
+}
+
+bool SingleParticleWorkspace::captureSubLinkObjSnapshot(vitru::StaticParticleAsset& asset,
+	std::array<vitru::SubLinkPreviewPose, vitru::kSubLinkSlotCount>& poses, bool& fillBase) const {
+	if (!captureSubLinkPreviewAsset(asset)) return false;
+	poses = m_subLinkPreviewPoses;
+	fillBase = m_meshBoundMode == MeshBoundMode::Fill;
+	return true;
+}
+
+void SingleParticleWorkspace::finishSubLinkPreviewSave(const vitru::StaticParticleAsset& asset, bool volumeRestored) {
+	if (!subLinkPreviewActive()) return;
+	// The save job has installed/reopened the canonical base, but the interactive
+	// pose, selected slot and attachment resources should remain untouched.
+	m_subLinkPreviewBase = std::make_shared<const vitru::StaticParticleAsset>(asset);
+	m_nativeBaseEdited = false;
+	m_authoringSource = AuthoringSource::LoadedStaticMesh;
+	m_loadedStaticMeshHasEditableVolume = volumeRestored;
+	if (!volumeRestored) {
+		m_hasCommittedGeometry = false;
+		m_committedVolumeReady = false;
+	}
+}
+
+bool SingleParticleWorkspace::subLinkPreviewRowAvailable(int item) const {
+	if (item == 0 || item == 7 || item == 8) return true;
+	if (item >= 4 && item <= 6) return m_subLinkPreviewBase != nullptr;
+	if (item < 1 || item > 3) return false;
+	const auto& slot = m_subLinkSlots[m_selectedSubLink];
+	if (!slot.enabled) return false;
+	if (slot.jointType == SubLinkJointType::Slide) return item == 1;
+	return slot.jointType == SubLinkJointType::Revolute && slot.axisLimits[item - 1].enabled;
+}
+
+void SingleParticleWorkspace::cyclePreviewSubLink(int direction) {
+	if (!direction) return;
+	const int step = direction < 0 ? -1 : 1;
+	for (int i = 1; i <= kSubLinkSlotCount; ++i) {
+		const int candidate = (m_selectedSubLink + i * step + kSubLinkSlotCount) % kSubLinkSlotCount;
+		if (m_subLinkSlots[candidate].enabled) {
+			m_selectedSubLink = candidate;
+			break;
+		}
+	}
+	m_subLinkPreviewMotionRow = 1;
+	for (int row = 1; row <= 3; ++row) if (subLinkPreviewRowAvailable(row)) {
+		m_subLinkPreviewMotionRow = row; break;
+	}
+}
+
+void SingleParticleWorkspace::enterSubLinkPreview(WorkspaceServices& services) {
+	m_subLinkPreviewPoses = {};
+	m_subLinkPreviewGuides = true;
+	m_subLinkEmitterPanel = false;
+	m_subLinkLimitField = 0;
+	m_subLinkNode = SubLinkNode::Preview;
+	m_subLayer = SubLayer::SubLinkPreview;
+	m_subLayerPanelOpen = true;
+	m_activePanelItem = 0;
+	// Keep the Node_0 selection if enabled; otherwise choose an enabled slot.
+	if (!m_subLinkSlots[m_selectedSubLink].enabled) cyclePreviewSubLink(1);
+	else {
+		m_subLinkPreviewMotionRow = 1;
+		for (int row = 1; row <= 3; ++row) if (subLinkPreviewRowAvailable(row)) {
+			m_subLinkPreviewMotionRow = row; break;
+		}
+	}
+	prepareSubLinkPreviewBase(services);
+	updateCameraIntent(services);
+	syncParticleRendering(services);
+}
+
+void SingleParticleWorkspace::leaveSubLinkPreview(bool toCollision, WorkspaceServices& services) {
+	m_subLinkPreviewPoses = {};
+	m_subLinkPreviewBase.reset();
+	m_subLinkNode = SubLinkNode::Preview;
+	m_subLayer = toCollision ? SubLayer::Reference : SubLayer::SubLinkEdit;
+	m_subLayerPanelOpen = true;
+	m_activePanelItem = 0;
+	updateCameraIntent(services);
+}
+
+void SingleParticleWorkspace::adjustSubLinkPreviewItem(int item, int direction) {
+	if (!direction || !subLinkPreviewRowAvailable(item)) return;
+	if (item == 0) { cyclePreviewSubLink(direction); return; }
+	if (item < 1 || item > 3) return;
+	const int step = direction < 0 ? -1 : 1;
+	const auto& slot = m_subLinkSlots[m_selectedSubLink];
+	auto& pose = m_subLinkPreviewPoses[m_selectedSubLink];
+	m_subLinkPreviewMotionRow = item;
+	if (slot.jointType == SubLinkJointType::Slide) {
+		pose.slide = std::round(pose.slide / kSubLinkOffsetStep + step) * kSubLinkOffsetStep;
+	}
+	else {
+		float* axes[] = { &pose.rotationDegrees.x, &pose.rotationDegrees.y, &pose.rotationDegrees.z };
+		// A one-degree jog is deliberate: the Node_2 increment edits the rest mesh, not joint motion.
+		*axes[item - 1] += static_cast<float>(step);
+	}
+	pose = vitru::clampSubLinkPreviewPose(subLinkDefinition(m_selectedSubLink), pose);
+}
+
+void SingleParticleWorkspace::activateSubLinkPreviewItem(int item, WorkspaceServices& services) {
+	if (!subLinkPreviewRowAvailable(item)) return;
+	switch (item) {
+	case 0: cyclePreviewSubLink(1); break;
+	case 1: case 2: case 3: {
+		auto& pose = m_subLinkPreviewPoses[m_selectedSubLink];
+		if (m_subLinkSlots[m_selectedSubLink].jointType == SubLinkJointType::Slide) pose.slide = 0;
+		else {
+			float* axes[] = { &pose.rotationDegrees.x, &pose.rotationDegrees.y, &pose.rotationDegrees.z };
+			*axes[item - 1] = 0;
+		}
+		m_subLinkPreviewMotionRow = item;
+		break;
+	}
+	case 4: m_pendingHostRequest = HostRequest::SaveStaticParticle; break;
+	case 5: m_pendingHostRequest = HostRequest::SaveStaticParticleAs; break;
+	case 6: m_pendingHostRequest = HostRequest::ExportSubLinkObj; break;
+	case 7: leaveSubLinkPreview(false, services); break;
+	case 8: leaveSubLinkPreview(true, services); break;
+	default: break;
+	}
 }
 
 void SingleParticleWorkspace::enterSubLinkAuthoring(WorkspaceServices& services) {
@@ -1852,7 +2079,7 @@ void SingleParticleWorkspace::activateSubLinkPanelItem(int item, WorkspaceServic
 		else std::printf("[SingleParticleWorkspace] Create selected SUB-LINK first.\n");
 		break;
 	case 4:
-		std::printf("[SingleParticleWorkspace] SUB-LINK SUB-LAYER_3 reserved.\n");
+		enterSubLinkPreview(services);
 		break;
 	case 5:
 		m_subLayer = SubLayer::ShapeEdit;
@@ -2252,7 +2479,44 @@ WorkspaceMenuPresentation SingleParticleWorkspace::buildMenu() const {
 		divider();
 		add("Next SUB-LINK Node:", 0, false);
 		add("  Edit SUB-LINK Node Offset", MenuEditSubLink, m_subLinkSlots[m_selectedSubLink].enabled);
+		divider();
+		add("Next/Previous Sub-Layer:", 0, false);
+		add("  Preview/Save SUB-LINK Assembly", MenuSubLinkFinalPreview);
+		add("  Render Setup", MenuSubLinkBackToRender);
 		return menu; // EuclidEngine appends divider and Quit (esc).
+	}
+	else if (subLinkPreviewActive()) {
+		add("- Sub-Layer 3: SUB-LINK PREVIEW", 0, false);
+		divider();
+		add("Select SUB-LINK:", 0, false);
+		bool any = false;
+		for (int i = 0; i < kSubLinkSlotCount; ++i) {
+			if (!m_subLinkSlots[i].enabled) continue;
+			any = true;
+			add(std::string(i == m_selectedSubLink ? "* " : "  ") + subLinkName(i), MenuSubLinkSlotBase + i);
+		}
+		if (!any) add("  NONE", 0, false);
+		divider();
+		add("Preview Joint (A/D):", 0, false);
+		const auto& slot = m_subLinkSlots[m_selectedSubLink];
+		const char* axes[] = { slot.jointType == SubLinkJointType::Slide ? "Slide" : "Pitch", "Yaw", "Roll" };
+		bool movable = false;
+		for (int row = 1; row <= 3; ++row) if (subLinkPreviewRowAvailable(row)) {
+			movable = true;
+			add(std::string(row == m_subLinkPreviewMotionRow ? "* " : "  ") + axes[row - 1], MenuSubLinkPreviewAxisBase + row - 1);
+		}
+		if (!movable) add("  NONE", 0, false);
+		add("  Reset Selected Joint", MenuSubLinkPreviewReset, slot.enabled);
+		add("  Reset All Joints", MenuSubLinkPreviewResetAll, any);
+		add(m_subLinkPreviewGuides ? "* Joint/Emitter Guides [ON]" : "  Joint/Emitter Guides [OFF]", MenuSubLinkPreviewGuides);
+		divider();
+		add("Save SUB-LINK:", 0, false);
+		add("  Save Static Particle Sub-Link", MenuSave, m_subLinkPreviewBase != nullptr);
+		add("  Save Static Particle Sub-Link As", MenuSaveAs, m_subLinkPreviewBase != nullptr);
+		add("  Export .OBJ", MenuExportObj, m_subLinkPreviewBase != nullptr);
+		divider();
+		add("  To Sub-Layer_2", MenuSubLinkBackToEdit);
+		add("  Return to Sub-Layer_0", MenuToReference);
 	}
 	else if (m_subLayer == SubLayer::MarchingCubes) {
 		add("- Sub-Layer 3: Marching Cubes", 0, false);
@@ -2417,6 +2681,34 @@ bool SingleParticleWorkspace::handleMenuCommand(
 	if (command == MenuBack)
 		return handleInput({ WorkspaceInputAction::Back }, services);
 
+	if (subLinkPreviewActive()) {
+		if (command >= MenuSubLinkSlotBase && command < MenuSubLinkSlotBase + kSubLinkSlotCount) {
+			const int slot = command - MenuSubLinkSlotBase;
+			if (!m_subLinkSlots[slot].enabled) return false;
+			m_selectedSubLink = slot;
+			m_activePanelItem = 0;
+			m_subLinkPreviewMotionRow = 1;
+			for (int row = 1; row <= 3; ++row) if (subLinkPreviewRowAvailable(row)) {
+				m_subLinkPreviewMotionRow = row; break;
+			}
+		}
+		else if (command >= MenuSubLinkPreviewAxisBase && command < MenuSubLinkPreviewAxisBase + 3) {
+			const int row = command - MenuSubLinkPreviewAxisBase + 1;
+			if (!subLinkPreviewRowAvailable(row)) return false;
+			m_subLinkPreviewMotionRow = row;
+			m_activePanelItem = row;
+		}
+		else if (command == MenuSubLinkPreviewReset) m_subLinkPreviewPoses[m_selectedSubLink] = {};
+		else if (command == MenuSubLinkPreviewResetAll) m_subLinkPreviewPoses = {};
+		else if (command == MenuSubLinkPreviewGuides) m_subLinkPreviewGuides = !m_subLinkPreviewGuides;
+		else if (command == MenuSave) activateSubLinkPreviewItem(4, services);
+		else if (command == MenuSaveAs) activateSubLinkPreviewItem(5, services);
+		else if (command == MenuExportObj) activateSubLinkPreviewItem(6, services);
+		else if (command == MenuSubLinkBackToEdit) leaveSubLinkPreview(false, services);
+		else if (command == MenuToReference) leaveSubLinkPreview(true, services);
+		else return false;
+		return true;
+	}
 	if (command == MenuLoad && m_subLayer == SubLayer::Reference)
 		m_pendingHostRequest = HostRequest::LoadStaticParticle;
 	else if (command == MenuSave && m_subLayer == SubLayer::MarchingCubes)
@@ -2470,6 +2762,10 @@ bool SingleParticleWorkspace::handleMenuCommand(
 	}
 	else if (m_subLayer == SubLayer::SubLinkEdit && m_subLinkNode == SubLinkNode::Preview && command == MenuDeleteSubLink) {
 		activateSubLinkPanelItem(2, services);
+	}
+	else if (m_subLayer == SubLayer::SubLinkEdit && m_subLinkNode == SubLinkNode::Preview &&
+		(command == MenuSubLinkFinalPreview || command == MenuSubLinkBackToRender)) {
+		activateSubLinkPanelItem(command == MenuSubLinkFinalPreview ? 4 : 5, services);
 	}
 	else if (m_subLayer == SubLayer::SubLinkEdit && m_subLinkNode == SubLinkNode::Preview && command == MenuEditSubLink) {
 		activateSubLinkPanelItem(3, services);
@@ -2738,6 +3034,10 @@ WorkspacePresentation SingleParticleWorkspace::buildLayer3Presentation() const {
 	p.subLayerLabel = subLayerName();
 	if (m_subLayer == SubLayer::VolumeRender || m_subLayer == SubLayer::SubLinkEdit)
 		p.subLayerLabel = "SUB-LAYER_2 PANEL";
+	else if (subLinkPreviewActive()) {
+		p.subLayerLabel = "SUB-LAYER_3 PANEL";
+		p.panelContextLine = "SUB-LINK PREVIEW";
+	}
 	else if (m_subLayer == SubLayer::MarchingCubes) {
 		p.subLayerLabel = "SUB-LAYER_3 PANEL";
 		p.panelContextLine =
@@ -2801,6 +3101,14 @@ WorkspacePresentation SingleParticleWorkspace::buildLayer3Presentation() const {
 				"TAB: Show panel    RMB: Menu";
 			p.footerLine2 = m_subLinkEmitterPanel ? "Q: Joint Configuration" : "Q: Mesh Attachment";
 		}
+	}
+	else if (subLinkPreviewActive()) {
+		appendSubLinkFinalPreviewPanel(p);
+		p.statusLine = m_subLinkPreviewBase ? "SUB-LINK PREVIEW" : "NO BASE MESH: LOAD OR COMMIT A BASE FIRST";
+		p.statusTone = m_subLinkPreviewBase ? WorkspaceStatusTone::Ready : WorkspaceStatusTone::Warning;
+		p.footerLine1 = m_subLayerPanelOpen ? "W/S: Select    A/D: Jog    E: Activate / Reset    TAB: Hide" :
+			"W/S: Link    A/D: Jog    E: Reset    RMB: Joint / Save";
+		p.footerLine2 = "Q: Sub-Layer_2    VSPA saves rest pose; OBJ exports preview pose";
 	}
 	else if (m_subLayer == SubLayer::MarchingCubes) {
 		// Keep semantic contents alive while the panel slides out.
@@ -3145,6 +3453,53 @@ void SingleParticleWorkspace::appendSubLinkPanel(WorkspacePresentation& p) const
 	traversal.rows.push_back(makeRow("[5]: PREVIEW/SAVE SUB-LINK ASSEMBLY", "", m_activePanelItem == 4));
 	traversal.rows.push_back(makeRow("[6]: RENDER SETUP", "", m_activePanelItem == 5));
 	p.sections.push_back(traversal);
+}
+
+void SingleParticleWorkspace::appendSubLinkFinalPreviewPanel(WorkspacePresentation& p) const {
+	p.subLayerPanelLayout = WorkspaceSubLayerPanelLayout::SubLinkPreview;
+	const auto row = [&](int item, const std::string& label, const std::string& value = "") {
+		auto r = makeRow("[" + std::to_string(item + 1) + "]: " + label, value, m_activePanelItem == item);
+		if (!subLinkPreviewRowAvailable(item)) r.selectable = false;
+		return r;
+	};
+	const auto& slot = m_subLinkSlots[m_selectedSubLink];
+	const auto& pose = m_subLinkPreviewPoses[m_selectedSubLink];
+	WorkspacePanelSection selection;
+	selection.heading = "Sub-Link Configuration:";
+	selection.rows.push_back(row(0, "SELECT SUB-LINK", slot.enabled ? subLinkName(m_selectedSubLink) : "NONE"));
+	p.sections.push_back(selection);
+
+	WorkspacePanelSection joint;
+	joint.heading = std::string("SUB-LINK {") + (slot.enabled ? subLinkName(m_selectedSubLink) : "NONE") + "}";
+	if (slot.enabled && slot.jointType == SubLinkJointType::Revolute) {
+		const char* axes[] = { "PITCH", "YAW", "ROLL" };
+		const float values[] = { pose.rotationDegrees.x, pose.rotationDegrees.y, pose.rotationDegrees.z };
+		for (int axis = 0; axis < 3; ++axis)
+			joint.rows.push_back(row(axis + 1, axes[axis], slot.axisLimits[axis].enabled ?
+				std::to_string(static_cast<int>(values[axis])) : "NONE"));
+	}
+	else if (slot.enabled && slot.jointType == SubLinkJointType::Slide) {
+		char text[32];
+		std::snprintf(text, sizeof(text), "%.3f", pose.slide);
+		joint.rows.push_back(row(1, "SLIDE", text));
+	}
+	else joint.rows.push_back(makeInfoRow("JOINT:", "NONE"));
+	p.sections.push_back(joint);
+
+	WorkspacePanelSection save;
+	save.heading = "Save SUB-LINK:";
+	save.rows.push_back(row(4, "SAVE STATIC_PARTICLE SUB-LINK"));
+	save.rows.push_back(row(5, "SAVE STATIC_PARTICLE SUB-LINK AS"));
+	save.rows.push_back(row(6, "EXPORT .OBJ"));
+	p.sections.push_back(save);
+	WorkspacePanelSection previous;
+	previous.heading = "Previous Sub-layer:";
+	previous.rows.push_back(row(7, "TO SUB-LAYER_2"));
+	p.sections.push_back(previous);
+	WorkspacePanelSection next;
+	next.heading = "Next Sub-Layer:";
+	next.rows.push_back(row(8, "RETURN TO SUB-LAYER_0"));
+	p.sections.push_back(next);
 }
 
 void SingleParticleWorkspace::appendVolumePanel(WorkspacePresentation& p) const {
@@ -3498,6 +3853,7 @@ const char* SingleParticleWorkspace::subLayerName() const {
 	case SubLayer::ShapeEdit: return "SUB-LAYER_1 -> RENDERING SETUP";
 	case SubLayer::VolumeRender: return "SUB-LAYER_2 -> MESH / VOLUME PREVIEW AND EDIT";
 	case SubLayer::SubLinkEdit: return "SUB-LAYER_2 -> SUB-LINK PREVIEW AND EDIT";
+	case SubLayer::SubLinkPreview: return "SUB-LAYER_3 -> SUB-LINK PREVIEW";
 	case SubLayer::MarchingCubes: return "SUB-LAYER_3 -> MARCHING CUBES";
 	default: return "SUB-LAYER_0 -> COLLISION SETUP";
 	}
@@ -3565,6 +3921,8 @@ const char* SingleParticleWorkspace::runtimeSubLayerName() const {
 		return m_subLinkNode == SubLinkNode::JointOffset
 			? "SUB_LAYER_2 SUB-LINK NODE_1 JOINT OFFSET" : "SUB_LAYER_2 SUB-LINK NODE_0";
 
+	case SubLayer::SubLinkPreview:
+		return "SUB_LAYER_3 SUB-LINK PREVIEW";
 	case SubLayer::MarchingCubes:
 		return "SUB_LAYER_3 MARCHING CUBES";
 
@@ -3645,6 +4003,23 @@ const char* SingleParticleWorkspace::overlapStatusName(OverlapPreviewStatus stat
 }
 
 string SingleParticleWorkspace::buildRuntimeObjectLine() const {
+	if (subLinkPreviewActive()) {
+		const auto& slot = m_subLinkSlots[m_selectedSubLink];
+		if (!slot.enabled) return "SUB-LINK PREVIEW | NO ENABLED LINKS";
+		if (!m_subLinkPreviewBase) return "SUB-LINK PREVIEW | NO BASE MESH (LOAD OR COMMIT BASE)";
+		const auto& pose = m_subLinkPreviewPoses[m_selectedSubLink];
+		const char* axis = !subLinkPreviewRowAvailable(m_subLinkPreviewMotionRow) ? "NONE" :
+			slot.jointType == SubLinkJointType::Slide ? "SLIDE" :
+			m_subLinkPreviewMotionRow == 2 ? "YAW" : m_subLinkPreviewMotionRow == 3 ? "ROLL" : "PITCH";
+		char line[192];
+		if (slot.jointType == SubLinkJointType::Slide)
+			std::snprintf(line, sizeof(line), "%s | SLIDE %.3f | AXIS %s", subLinkName(m_selectedSubLink), pose.slide, axis);
+		else if (slot.jointType == SubLinkJointType::Revolute)
+			std::snprintf(line, sizeof(line), "%s | P/Y/R %.0f / %.0f / %.0f | AXIS %s", subLinkName(m_selectedSubLink),
+				pose.rotationDegrees.x, pose.rotationDegrees.y, pose.rotationDegrees.z, axis);
+		else std::snprintf(line, sizeof(line), "%s | FIXED JOINT", subLinkName(m_selectedSubLink));
+		return line;
+	}
 	if (m_subLayer == SubLayer::SubLinkEdit) {
 		const auto& slot = m_subLinkSlots[m_selectedSubLink];
 		if (m_subLinkNode == SubLinkNode::JointOffset) {
@@ -3856,9 +4231,13 @@ string SingleParticleWorkspace::buildRuntimeHelpLine() const {
 		if (m_activePanelItem == 3 && !m_subLinkSlots[m_selectedSubLink].enabled)
 			return "CREATE SELECTED SUB-LINK FIRST    W/S: Select    Q: Back";
 		if (m_activePanelItem == 4)
-			return "SUB-LINK SUB-LAYER_3 RESERVED    W/S: Select    Q: Back";
+			return "E: Preview / Save SUB-LINK Assembly    W/S: Select    Q: Back";
 		return "W/S: Select    A/D: Select link    E: Activate    TAB: Hide    Q: Back    RMB: Menu";
 	}
+
+	if (subLinkPreviewActive())
+		return m_subLayerPanelOpen ? "W/S: Select    A/D: Jog    E: Activate / Reset    TAB: Hide    Q: Back"
+			: "W/S: Select link    A/D: Jog    E: Reset    TAB: Panel    RMB: Menu    Q: Back";
 
 	if (m_subLayer == SubLayer::VolumeRender) {
 		if (referenceControlsActive())
@@ -4310,6 +4689,7 @@ bool SingleParticleWorkspace::canApplyVolumeToBase() const {
 }
 
 void SingleParticleWorkspace::finalizeCommittedBase() {
+	m_nativeBaseEdited = true;
 	m_assemblyNode = AssemblyNode::Preview;
 	m_activePanelItem = 0;
 	m_injectionVoxel = InjectionVoxel::None;

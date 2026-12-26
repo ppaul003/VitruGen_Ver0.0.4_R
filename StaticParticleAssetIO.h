@@ -60,6 +60,11 @@ bool saveStaticParticleBundle(
 	const std::filesystem::path& workspaceObj,
 	StaticAssetOperationReport& report);
 
+// Export one conventional grouped OBJ/MTL snapshot without flattening the native VSPA.
+bool exportStaticParticleAssemblyObj(const StaticParticleAsset& asset,
+	const std::array<SubLinkPreviewPose, kSubLinkSlotCount>& poses, bool fillBase,
+	const std::filesystem::path& exportRoot, StaticAssetOperationReport& report);
+
 std::vector<StaticAssetCatalogEntry> enumerateStaticParticleAssets(
 	const std::filesystem::path& inputsRoot,
 	const std::filesystem::path& outputStaticParticlesRoot);

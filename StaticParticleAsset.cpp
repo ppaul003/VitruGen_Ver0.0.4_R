@@ -78,6 +78,47 @@ const char* subLinkEmitterTypeName(SubLinkEmitterType type) {
 	}
 }
 
+SubLinkPreviewPose clampSubLinkPreviewPose(const SubLinkDefinition& link, const SubLinkPreviewPose& pose) {
+	SubLinkPreviewPose result;
+	if (link.jointType == SubLinkJointType::Revolute) {
+		const float input[] = { pose.rotationDegrees.x, pose.rotationDegrees.y, pose.rotationDegrees.z };
+		float* output[] = { &result.rotationDegrees.x, &result.rotationDegrees.y, &result.rotationDegrees.z };
+		for (int i = 0; i < 3; ++i) {
+			const auto& axis = link.axisLimits[i];
+			if (axis.enabled && axis.minDeg <= 0 && axis.maxDeg >= 0 && finite(input[i]))
+				*output[i] = std::clamp(input[i], static_cast<float>(axis.minDeg), static_cast<float>(axis.maxDeg));
+		}
+	}
+	else if (link.jointType == SubLinkJointType::Slide && finite(pose.slide) &&
+		finite(link.slideMin) && finite(link.slideMax) && link.slideMin <= 0 && link.slideMax >= 0)
+		result.slide = std::clamp(pose.slide, link.slideMin, link.slideMax);
+	return result;
+}
+
+Vec3 rotateSubLinkVectorXYZ(const Vec3& vector, const Vec3& degrees) {
+	constexpr float radians = 3.14159265358979323846f / 180.0f;
+	const float cx = std::cos(degrees.x * radians), sx = std::sin(degrees.x * radians);
+	const float cy = std::cos(degrees.y * radians), sy = std::sin(degrees.y * radians);
+	const float cz = std::cos(degrees.z * radians), sz = std::sin(degrees.z * radians);
+	const Vec3 x{ vector.x, cx * vector.y - sx * vector.z, sx * vector.y + cx * vector.z };
+	const Vec3 y{ cy * x.x + sy * x.z, x.y, -sy * x.x + cy * x.z };
+	return { cz * y.x - sz * y.y, sz * y.x + cz * y.y, y.z };
+}
+
+Vec3 rotateSubLinkPreviewVector(const SubLinkPreviewTransform& transform, const Vec3& vector) {
+	return rotateSubLinkVectorXYZ(rotateSubLinkVectorXYZ(vector, transform.restRotationDegrees),
+		transform.motionRotationDegrees);
+}
+
+SubLinkPreviewTransform evaluateSubLinkPreview(const SubLinkDefinition& link, const SubLinkPreviewPose& pose) {
+	const auto clamped = clampSubLinkPreviewPose(link, pose);
+	const Vec3 swing = rotateSubLinkVectorXYZ(link.meshOffset, clamped.rotationDegrees);
+	// The authored rest mesh +Z axis is the slide direction; offsets are world units.
+	const Vec3 slide = rotateSubLinkVectorXYZ({ 0, 0, clamped.slide }, link.meshRotationDegrees);
+	return { { link.jointOffset.x + swing.x + slide.x, link.jointOffset.y + swing.y + slide.y,
+		link.jointOffset.z + swing.z + slide.z }, clamped.rotationDegrees, link.meshRotationDegrees };
+}
+
 bool StaticParticleAsset::validateSubLinks(std::vector<std::string>* errors, bool requirePayload) const {
 	bool ok = true;
 	auto reject = [&](const std::string& message) { ok = false; addError(errors, message); };

@@ -1211,7 +1211,12 @@ void ViewPort::drawSubLayerPresentation(const WorkspacePresentation& presentatio
 	if (explicitLayout == SubLayout::SubLinkPreview) {
 		// The shared node-track above supplies the mesh-assembly-style rail.
 		// Keep all node panels above the footer, including Node_2's seventh row.
-		const float top = y0 + 190.0f;
+		const bool finalPreview = !presentation.nodeTrack.visible;
+		if (finalPreview) {
+			glColor4f(0.85f, 0.95f, 1.0f, alpha);
+			drawText2D(sectionX, y0 + 100.0f, presentation.panelContextLine.c_str(), GLUT_BITMAP_HELVETICA_18);
+		}
+		const float top = y0 + (finalPreview ? 122.0f : 190.0f);
 		const float footer = y1 - (panelHeight >= 760.0f ? 92.0f : 53.0f);
 		float units = 0.0f;
 		for (const auto& section : presentation.sections)

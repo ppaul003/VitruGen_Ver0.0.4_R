@@ -26,7 +26,8 @@ public:
 		SaveStaticParticleAs, 
 		ExportObj,
 		LoadReference,
-		LoadSubLinkMesh
+		LoadSubLinkMesh,
+		ExportSubLinkObj
 	};
 
 	enum class Layer1Item {
@@ -70,6 +71,7 @@ public:
 		VolumeRender,
 		MarchingCubes,
 		SubLinkEdit,
+		SubLinkPreview,
 		Count
 	};
 
@@ -340,6 +342,11 @@ public:
 	void activateLoadedStaticParticleBase(bool editableVolumeRestored);
 	bool captureSubLinkAssembly(vitru::StaticParticleAsset& asset) const;
 	bool restoreSubLinkAssembly(const vitru::StaticParticleAsset& asset);
+	bool subLinkPreviewActive() const { return m_subLayer == SubLayer::SubLinkPreview; }
+	bool captureSubLinkPreviewAsset(vitru::StaticParticleAsset& asset) const;
+	bool captureSubLinkObjSnapshot(vitru::StaticParticleAsset& asset,
+		std::array<vitru::SubLinkPreviewPose, vitru::kSubLinkSlotCount>& poses, bool& fillBase) const;
+	void finishSubLinkPreviewSave(const vitru::StaticParticleAsset& asset, bool volumeRestored);
 
 	// State queries consumed by the migrated GOLD render pipeline.
 	const VolumeObjectState& getVolume0State() const { return m_volume0State; }
@@ -491,6 +498,15 @@ private:
 	void enterSubLinkAuthoring(WorkspaceServices& services);
 	void activateSubLinkPanelItem(int item, WorkspaceServices& services);
 	void resetSubLinkSlots();
+	void enterSubLinkPreview(WorkspaceServices& services);
+	void leaveSubLinkPreview(bool toCollision, WorkspaceServices& services);
+	bool prepareSubLinkPreviewBase(WorkspaceServices& services);
+	bool subLinkPreviewRowAvailable(int item) const;
+	void cyclePreviewSubLink(int direction);
+	void adjustSubLinkPreviewItem(int item, int direction);
+	void activateSubLinkPreviewItem(int item, WorkspaceServices& services);
+	void appendSubLinkFinalPreviewPanel(WorkspacePresentation& p) const;
+	vitru::SubLinkDefinition subLinkDefinition(int index) const;
 	const char* subLinkName(int slot) const;
 	const char* subLinkJointTypeName(SubLinkJointType type) const;
 	const char* subLinkEmitterTypeName(SubLinkEmitterType type) const;
@@ -721,6 +737,11 @@ private:
 	};
 	static constexpr float kSubLinkOffsetStep = 0.001f;
 	std::array<SubLinkSlot, kSubLinkSlotCount> m_subLinkSlots{{ SubLinkSlot{ true }, {}, {}, {} }};
+	std::array<vitru::SubLinkPreviewPose, kSubLinkSlotCount> m_subLinkPreviewPoses{};
+	int m_subLinkPreviewMotionRow = 1; // RMB axis selection when the panel is hidden.
+	bool m_subLinkPreviewGuides = true;
+	bool m_nativeBaseEdited = false;
+	std::shared_ptr<const vitru::StaticParticleAsset> m_subLinkPreviewBase;
 
 	AssemblyNode m_assemblyNode = AssemblyNode::Preview;
 	VolumeObjectState m_volume0State;

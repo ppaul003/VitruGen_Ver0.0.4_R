@@ -165,6 +165,7 @@ public:
 		float3 meshOffset{ 0, 0, 0 };
 		float3 rotationDeg{ 0, 0, 0 };
 		float scale = 1.0f;
+		float3 jointRotationDeg{ 0, 0, 0 };
 	};
 
 	struct SubLinkEmitterPreview {
